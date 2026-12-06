@@ -2,7 +2,7 @@ import type { Expr, Stmt } from "./ast.ts";
 import { AegisError } from "./errors.ts";
 import { lex, type Token, type TokenType } from "./lexer.ts";
 
-const TYPES = new Set(["number", "text", "bool", "list", "fn", "null", "seal"]);
+const TYPES = new Set(["number", "text", "bool", "list", "fn", "null", "seal", "vec"]);
 const PERMITS = new Set(["clock", "entropy"]);
 
 export function parse(source: string): Stmt[] {
@@ -392,7 +392,22 @@ class Parser {
     }
     if (tok.type === "fn") return this.anonFn();
     if (tok.type === "seal") return this.sealExpr();
+    if (tok.type === "vec") return this.vecExpr();
     throw new AegisError("expected an expression", tok.line, tok.col);
+  }
+
+  private vecExpr(): Expr {
+    const tok = this.advance();
+    this.consume("[", "expected '['");
+    const items: Expr[] = [];
+    this.skipNl();
+    while (!this.check("]") && !this.check("eof")) {
+      items.push(this.expression());
+      this.match(",");
+      this.skipNl();
+    }
+    this.consume("]", "expected ']'");
+    return { type: "vec", items, line: tok.line, col: tok.col };
   }
 
   private sealExpr(): Expr {
@@ -422,7 +437,8 @@ class Parser {
       tok.type === "ident" ||
       tok.type === "fn" ||
       tok.type === "null" ||
-      tok.type === "seal"
+      tok.type === "seal" ||
+      tok.type === "vec"
         ? tok.lexeme
         : "";
     if (!TYPES.has(name)) {

@@ -39,6 +39,36 @@ say hash("aegis")
 `,
   },
   {
+    id: "layer",
+    title: "Layer",
+    blurb: "A tiny network on packed vectors",
+    source: `# Weights stay packed. dot and matmul are the tight loops.
+
+let x = vec [1, 0, 1]
+let w0 = vec [1, -2, 1]
+let w1 = vec [-1, 4, 1]
+say relu(dot(w0, x))
+say relu(dot(w1, x))
+
+let left = [vec [1, 2], vec [3, 4]]
+let right = [vec [5, 6], vec [7, 8]]
+say matmul(left, right)
+`,
+  },
+  {
+    id: "layout",
+    title: "Layout",
+    blurb: "Place a point between two corners",
+    source: `# Design math: interpolate, measure, remap a range.
+
+let start = vec [0, 0]
+let end = vec [12, 8]
+say lerp(start, end, 0.5)
+say dist(vec [0, 0], vec [3, 4])
+say remap(5, 0, 10, 0, 100)
+`,
+  },
+  {
     id: "permit",
     title: "Permits",
     blurb: "Effects stay shut until opened",

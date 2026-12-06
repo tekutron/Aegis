@@ -4,11 +4,14 @@ import { rangeSpan, createBuiltins } from "./stdlib.ts";
 import {
   applyBin,
   display,
+  freshVec,
   isCursor,
   isFn,
   isNative,
   isSeal,
+  isVec,
   negate,
+  negVec,
   truthy,
   typeOf,
   type Box,
@@ -146,16 +149,19 @@ class VM {
       const op = chunk.ops[ip];
       const a = chunk.a[ip];
       const b = chunk.b[ip];
+      const c = chunk.c[ip];
       frame.ip += 1;
-      this.exec(frame, chunk, op, a, b);
+      this.exec(frame, chunk, op, a, b, c);
     }
   }
 
-  private exec(frame: Frame, chunk: Chunk, op: number, a: number, b: number) {
+  private exec(frame: Frame, chunk: Chunk, op: number, a: number, b: number, c: number) {
     switch (op) {
-      case Op.CONST:
-        this.push(chunk.consts[a]);
+      case Op.CONST: {
+        const value = chunk.consts[a];
+        this.push(isVec(value) ? freshVec(value.data) : value);
         return;
+      }
       case Op.NULL:
         this.push(null);
         return;
@@ -172,7 +178,12 @@ class VM {
       case Op.SUB:
       case Op.MUL:
       case Op.DIV:
-      case Op.MOD:
+      case Op.MOD: {
+        const right = this.pop(frame);
+        const left = this.pop(frame);
+        this.push(this.combine(frame, opcodeName(op), left, right));
+        return;
+      }
       case Op.EQ:
       case Op.NE:
       case Op.LT:
@@ -181,7 +192,7 @@ class VM {
       case Op.GE: {
         const right = this.pop(frame);
         const left = this.pop(frame);
-        this.push(this.guard(frame, () => applyBin(opcodeName(op), left, right)));
+        this.push(this.combine(frame, opcodeName(op), left, right));
         return;
       }
       case Op.IS: {
@@ -189,9 +200,15 @@ class VM {
         this.push(typeOf(value) === chunk.consts[a]);
         return;
       }
-      case Op.NEG:
-        this.push(this.guard(frame, () => negate(this.pop(frame))));
+      case Op.NEG: {
+        const value = this.pop(frame);
+        if (isVec(value)) {
+          this.push(negVec(value));
+          return;
+        }
+        this.push(this.guard(frame, () => negate(value)));
         return;
+      }
       case Op.NOT:
         this.push(!truthy(this.pop(frame)));
         return;
@@ -269,6 +286,16 @@ class VM {
         this.push(items);
         return;
       }
+      case Op.VEC: {
+        const items = this.stack.splice(this.stack.length - a, a);
+        const data = new Float64Array(a);
+        for (let i = 0; i < a; i++) {
+          if (typeof items[i] !== "number") this.fail(frame, "vec expects numbers");
+          data[i] = items[i] as number;
+        }
+        this.push(freshVec(data));
+        return;
+      }
       case Op.INDEX: {
         const index = this.pop(frame);
         const target = this.pop(frame);
@@ -323,6 +350,39 @@ class VM {
       case Op.NEXT:
         this.next(frame, a, b);
         return;
+      case Op.ADD_LL:
+        this.binSlots(frame, "+", a, b, c);
+        return;
+      case Op.SUB_LL:
+        this.binSlots(frame, "-", a, b, c);
+        return;
+      case Op.MUL_LL:
+        this.binSlots(frame, "*", a, b, c);
+        return;
+      case Op.ADD_LK:
+        this.binSlotConst(frame, "+", a, b, chunk.consts[c]);
+        return;
+      case Op.SUB_LK:
+        this.binSlotConst(frame, "-", a, b, chunk.consts[c]);
+        return;
+      case Op.MUL_LK:
+        this.binSlotConst(frame, "*", a, b, chunk.consts[c]);
+        return;
+      case Op.RANGE_OK:
+        this.rangeOk(frame, a, b, c);
+        return;
+      case Op.JUMP_RANGE:
+        this.jumpRange(frame, a, c, b);
+        return;
+      case Op.STEP_JUMP:
+        this.stepJump(frame, a, c, b);
+        return;
+      case Op.UNLESS_LT:
+      case Op.UNLESS_LE:
+      case Op.UNLESS_GT:
+      case Op.UNLESS_GE:
+        this.unless(frame, op, a, c, b);
+        return;
       default:
         this.fail(frame, "unknown core instruction");
     }
@@ -330,13 +390,22 @@ class VM {
 
   private next(frame: Frame, slot: number, jump: number) {
     const cursor = frame.slots[slot]?.v;
-    if (!isCursor(cursor)) this.fail(frame, "for expects a list or text");
+    if (!isCursor(cursor)) this.fail(frame, "for expects a list, text, or vector");
     if (cursor.mode === "list") {
       if (cursor.index >= cursor.items.length) {
         frame.ip += jump;
         return;
       }
       this.push(cursor.items[cursor.index]);
+      cursor.index += 1;
+      return;
+    }
+    if (cursor.mode === "vec") {
+      if (cursor.index >= cursor.data.length) {
+        frame.ip += jump;
+        return;
+      }
+      this.push(cursor.data[cursor.index]);
       cursor.index += 1;
       return;
     }
@@ -350,11 +419,12 @@ class VM {
   }
 
   private makeIter(frame: Frame, value: Value): Cursor {
+    if (isVec(value)) return { kind: "cursor", mode: "vec", data: value.data, index: 0 };
     if (typeof value === "string") {
       return { kind: "cursor", mode: "list", items: [...value], index: 0 };
     }
     if (Array.isArray(value)) return { kind: "cursor", mode: "list", items: value, index: 0 };
-    this.fail(frame, "for expects a list or text");
+    this.fail(frame, "for expects a list, text, or vector");
   }
 
   private makeRange(frame: Frame, start: Value, end: Value, step: Value): Cursor {
@@ -414,6 +484,11 @@ class VM {
   private index(frame: Frame, target: Value, index: Value): Value {
     if (typeof index !== "number" || !Number.isInteger(index)) this.fail(frame, "index must be an integer");
     if (isSeal(target)) this.fail(frame, "sealed records use .field, not an index");
+    if (isVec(target)) {
+      const at = index < 0 ? target.data.length + index : index;
+      if (at < 0 || at >= target.data.length) this.fail(frame, "vector index out of range");
+      return target.data[at];
+    }
     if (typeof target === "string") {
       const at = index < 0 ? target.length + index : index;
       if (at < 0 || at >= target.length) this.fail(frame, "text index out of range");
@@ -428,6 +503,16 @@ class VM {
   }
 
   private setIndex(frame: Frame, target: Value, index: Value, value: Value) {
+    if (isVec(target)) {
+      if (typeof value !== "number") this.fail(frame, "vector slots hold numbers");
+      if (typeof index !== "number" || !Number.isInteger(index)) {
+        this.fail(frame, "vector index must be an integer");
+      }
+      const at = index < 0 ? target.data.length + index : index;
+      if (at < 0 || at >= target.data.length) this.fail(frame, "vector index out of range");
+      target.data[at] = value;
+      return;
+    }
     if (!Array.isArray(target)) this.fail(frame, "only lists can be updated by index");
     if (typeof index !== "number" || !Number.isInteger(index)) {
       this.fail(frame, "list index must be an integer");
@@ -510,6 +595,109 @@ class VM {
 
   private fail(frame: Frame, message: string): never {
     throw new AegisError(message, frame.line, frame.col);
+  }
+
+  private combine(frame: Frame, op: string, left: Value, right: Value): Value {
+    if (typeof left === "number" && typeof right === "number") {
+      if (op === "+") return this.arith(frame, left, right, left + right);
+      if (op === "-") return this.arith(frame, left, right, left - right);
+      if (op === "*") return this.arith(frame, left, right, left * right);
+      if (op === "/") {
+        if (right === 0) this.fail(frame, "division by zero");
+        return left / right;
+      }
+      if (op === "%") {
+        if (right === 0) this.fail(frame, "modulo by zero");
+        return left % right;
+      }
+      if (op === "==") return Object.is(left, right);
+      if (op === "!=") return !Object.is(left, right);
+      if (op === "<") return left < right;
+      if (op === "<=") return left <= right;
+      if (op === ">") return left > right;
+      if (op === ">=") return left >= right;
+    }
+    return this.guard(frame, () => applyBin(op, left, right));
+  }
+
+  private arith(frame: Frame, left: number, right: number, result: number): number {
+    if (Number.isInteger(left) && Number.isInteger(right) && !Number.isSafeInteger(result)) {
+      this.fail(frame, "integer overflow");
+    }
+    return result;
+  }
+
+  private binSlots(frame: Frame, op: string, dest: number, left: number, right: number) {
+    const chunk = frame.closure.chunk;
+    const lv = this.readBox(frame, frame.slots[left], this.slotName(chunk, left));
+    const rv = this.readBox(frame, frame.slots[right], this.slotName(chunk, right));
+    this.writeBox(frame, frame.slots[dest], this.combine(frame, op, lv, rv), false, this.slotName(chunk, dest));
+  }
+
+  private binSlotConst(frame: Frame, op: string, dest: number, left: number, right: Value) {
+    const chunk = frame.closure.chunk;
+    const lv = this.readBox(frame, frame.slots[left], this.slotName(chunk, left));
+    this.writeBox(frame, frame.slots[dest], this.combine(frame, op, lv, right), false, this.slotName(chunk, dest));
+  }
+
+  private rangeOk(frame: Frame, cur: number, end: number, step: number) {
+    const start = this.readNum(frame, cur);
+    const stop = this.readNum(frame, end);
+    const by = this.readNum(frame, step);
+    this.guard(frame, () => rangeSpan(start, stop, by));
+  }
+
+  private jumpRange(frame: Frame, curSlot: number, endSlot: number, jump: number) {
+    const cur = this.readNum(frame, curSlot);
+    const end = this.readNum(frame, endSlot);
+    const step = this.readNum(frame, endSlot + 1);
+    if (step > 0 ? cur >= end : cur <= end) frame.ip += jump;
+  }
+
+  private stepJump(frame: Frame, curSlot: number, stepSlot: number, jump: number) {
+    const cur = this.readNum(frame, curSlot);
+    const step = this.readNum(frame, stepSlot);
+    const next = this.arith(frame, cur, step, cur + step);
+    this.writeBox(frame, frame.slots[curSlot], next, false, this.slotName(frame.closure.chunk, curSlot));
+    frame.ip += jump;
+  }
+
+  private unless(frame: Frame, op: number, leftSlot: number, rightSlot: number, jump: number) {
+    const chunk = frame.closure.chunk;
+    const left = this.readBox(frame, frame.slots[leftSlot], this.slotName(chunk, leftSlot));
+    const right = this.readBox(frame, frame.slots[rightSlot], this.slotName(chunk, rightSlot));
+    let pass = false;
+    if (typeof left === "number" && typeof right === "number") {
+      pass =
+        op === Op.UNLESS_LT
+          ? left < right
+          : op === Op.UNLESS_LE
+            ? left <= right
+            : op === Op.UNLESS_GT
+              ? left > right
+              : left >= right;
+    } else if (typeof left === "string" && typeof right === "string") {
+      pass =
+        op === Op.UNLESS_LT
+          ? left < right
+          : op === Op.UNLESS_LE
+            ? left <= right
+            : op === Op.UNLESS_GT
+              ? left > right
+              : left >= right;
+    } else this.fail(frame, "can't compare those values");
+    if (!pass) frame.ip += jump;
+  }
+
+  private readNum(frame: Frame, slot: number): number {
+    const value = this.readBox(frame, frame.slots[slot], this.slotName(frame.closure.chunk, slot));
+    if (typeof value !== "number") this.fail(frame, "range() expects an integer");
+    return value;
+  }
+
+  private slotName(chunk: Chunk, slot: number): string {
+    const name = chunk.slotNames[slot] ?? "value";
+    return name.startsWith("*") ? "value" : name;
   }
 }
 

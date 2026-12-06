@@ -1,4 +1,5 @@
-import { type Value, deepEqual, display, typeOf } from "./value.ts";
+import { installKernels } from "./kernel.ts";
+import { type Value, deepEqual, display, isVec, typeOf } from "./value.ts";
 
 export const RANGE_CAP = 100_000;
 
@@ -46,6 +47,7 @@ function expectList(value: Value, name: string): Value[] {
 }
 
 function numbersFrom(name: string, args: Value[]): number[] {
+  if (args.length === 1 && isVec(args[0])) return Array.from(args[0].data);
   if (args.length === 1 && Array.isArray(args[0])) {
     return args[0].map((item, i) => expectNumber(item, `${name}() item ${i + 1}`));
   }
@@ -78,7 +80,8 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
     expectArity("len", args, 1);
     const value = args[0];
     if (typeof value === "string" || Array.isArray(value)) return value.length;
-    throw new Error("len() expects text or a list");
+    if (isVec(value)) return value.data.length;
+    throw new Error("len() expects text, a list, or a vector");
   });
 
   def("str", null, (args) => {
@@ -127,6 +130,11 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
 
   def("sum", null, (args) => {
     expectArity("sum", args, 1);
+    if (isVec(args[0])) {
+      let total = 0;
+      for (const n of args[0].data) total += n;
+      return total;
+    }
     const list = expectList(args[0], "sum()");
     let total = 0;
     for (const item of list) total += expectNumber(item, "sum()");
@@ -242,6 +250,8 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
     if (bound <= 0) throw new Error("roll() bound must be positive");
     return Math.floor(Math.random() * bound);
   });
+
+  installKernels((name, call) => def(name, null, call));
 
   return builtins;
 }

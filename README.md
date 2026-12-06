@@ -26,6 +26,26 @@ say transfer(vault.balance, 25)
 
 The second `guard balance is number` is erased. `balance` was already proved to be a number, and nothing in the function assigns it.
 
+A `for` over `range` keeps the counter in a register. `total = total + i` is one instruction, not a trip through the stack. Comparisons that drive `if` and `while` do the same when both sides are locals.
+
+## Vectors
+
+Vectors are packed numbers. They are the working type for a small model and for a layout.
+
+```aegis
+let x = vec [1, 0, 1]
+let w = vec [1, -2, 1]
+say relu(dot(w, x))
+
+let start = vec [0, 0]
+let end = vec [12, 8]
+say lerp(start, end, 0.5)
+```
+
+`+`, `-`, and `*` on two vectors of the same length run element by element. A number on either side broadcasts. `vec / number` scales. `dot`, `norm`, `dist`, `matmul`, and `softmax` are native loops over that packing. `lerp`, `clamp`, and `remap` cover the design cases. `matmul` takes two matrices, each a list of row vectors.
+
+A vector literal compiles to one template and is copied when it runs, so a later write cannot corrupt the template. `v[i] = n` updates that copy in place.
+
 `say` writes a line. `let` introduces a name. `fn` defines a function. `#` starts a comment.
 
 ## Values
@@ -37,6 +57,7 @@ The second `guard balance is number` is erased. `balance` was already proved to 
 | bool | `true`, `false` | `b is bool` |
 | list | `[1, 2, 3]` | `xs is list` |
 | seal | `seal { name: "ada" }` | `row is seal` |
+| vector | `vec [1, 2, 3]` | `w is vec` |
 | function | `fn(n) { return n }` | `f is fn` |
 | null | `null` | `x is null` |
 
@@ -105,7 +126,7 @@ for item in range(1, 4) {
 
 ## Builtins
 
-`len` `str` `num` `type` `range` `abs` `floor` `min` `max` `sum` `push` `pop` `slice` `reverse` `join` `split` `upper` `lower` `contains` `hash`
+`len` `str` `num` `type` `range` `abs` `floor` `min` `max` `sum` `push` `pop` `slice` `reverse` `join` `split` `upper` `lower` `contains` `hash` `dot` `norm` `dist` `lerp` `clamp` `remap` `relu` `softmax` `matmul`
 
 `clock` and `roll` need a permit. `push` and `pop` change the list you pass in. `reverse` and `slice` return a new list.
 
@@ -115,8 +136,9 @@ The language lives in `src/aegis`:
 
 - `lexer.ts` tokens
 - `parser.ts` grammar
-- `compile.ts` bytecode and shield proofs
+- `compile.ts` bytecode, shield proofs, and the register folds
 - `vm.ts` stack core
+- `kernel.ts` vector kernels for models and layout
 - `stdlib.ts` builtins
 - `examples.ts` programs shipped in the studio
 

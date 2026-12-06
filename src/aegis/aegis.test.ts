@@ -219,5 +219,58 @@ say demo()
     assert.equal(result.ok, true, result.error?.message);
     assert.deepEqual(result.lines, ["4"]);
   });
+
+  it("runs a counted range with less traffic than a stack add", () => {
+    const result = run(`
+fn sumTo(n) {
+  let total = 0
+  for i in range(0, n) {
+    total = total + i
+  }
+  return total
+}
+say sumTo(1000)
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, ["499500"]);
+    assert.ok((result.steps ?? 0) < 5500, String(result.steps));
+  });
+
+  it("does vector algebra, a layer, and a layout", () => {
+    const result = run(`
+say vec [1, 2] + vec [3, 4]
+say vec [1, 2] * 3
+say relu(dot(vec [1, -2, 1], vec [1, 0, 1]))
+say matmul([vec [1, 2], vec [3, 4]], [vec [5, 6], vec [7, 8]])
+say lerp(vec [0, 0], vec [12, 8], 0.5)
+say dist(vec [0, 0], vec [3, 4])
+say remap(5, 0, 10, 0, 100)
+say softmax(vec [0, 0])
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, [
+      "vec [4, 6]",
+      "vec [3, 6]",
+      "2",
+      "[vec [19, 22], vec [43, 50]]",
+      "vec [6, 4]",
+      "5",
+      "50",
+      "vec [0.5, 0.5]",
+    ]);
+  });
+
+  it("copies a vector template before a write", () => {
+    const result = run(`
+for i in range(0, 2) {
+  let v = vec [1, 2]
+  v[0] = i
+  say v
+}
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, ["vec [0, 2]", "vec [1, 2]"]);
+  });
 });
+
 

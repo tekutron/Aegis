@@ -21,6 +21,7 @@ export type Expr =
   | { type: "null"; line: number; col: number }
   | { type: "ident"; name: string; line: number; col: number }
   | { type: "list"; items: Expr[]; line: number; col: number }
+  | { type: "vec"; items: Expr[]; line: number; col: number }
   | { type: "seal"; fields: { name: string; expr: Expr }[]; line: number; col: number }
   | { type: "unary"; op: "-" | "not"; expr: Expr; line: number; col: number }
   | { type: "binary"; op: BinOp; left: Expr; right: Expr; line: number; col: number }

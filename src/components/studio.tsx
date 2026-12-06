@@ -42,16 +42,20 @@ const GUIDE = [
     body: "clock() and roll(n) stay sealed. permit clock and permit entropy open them, and only at the top of the program. hash(text) needs no permit.",
   },
   {
+    title: "Vectors",
+    body: "vec [1, 2, 3] is a packed row of numbers. + and * work element by element, and a number broadcasts. dot, norm, dist, lerp, clamp, remap, relu, softmax, and matmul are the kernels. Build a vector once, then reuse it.",
+  },
+  {
     title: "Flow",
     body: "if, else if, else, while, and for n in range(1, 10). Only false and null are falsy. 0 and \"\" still pass a guard.",
   },
   {
     title: "Values",
-    body: "Numbers, text, true, false, null, lists, and seals. Ask with is: n is number, name is text, xs is list, row is seal. Integers trap on overflow instead of wrapping.",
+    body: "Numbers, text, true, false, null, lists, seals, and vectors. Ask with is: n is number, row is seal, w is vec. Integers trap on overflow instead of wrapping.",
   },
   {
     title: "Builtins",
-    body: "len, str, num, type, range, abs, floor, min, max, sum, push, pop, slice, reverse, join, split, upper, lower, contains, hash. clock and roll need a permit.",
+    body: "len, str, num, type, range, abs, floor, min, max, sum, push, pop, slice, reverse, join, split, upper, lower, contains, hash, dot, norm, dist, lerp, clamp, remap, relu, softmax, matmul. clock and roll need a permit.",
   },
 ];
 

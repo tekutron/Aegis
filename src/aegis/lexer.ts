@@ -17,6 +17,7 @@ export type TokenType =
   | "say"
   | "permit"
   | "seal"
+  | "vec"
   | "true"
   | "false"
   | "null"
@@ -72,6 +73,7 @@ const KEYWORDS: Record<string, TokenType> = {
   say: "say",
   permit: "permit",
   seal: "seal",
+  vec: "vec",
   true: "true",
   false: "false",
   null: "null",

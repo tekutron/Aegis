@@ -1,7 +1,7 @@
 import type { Expr, Stmt } from "./ast.ts";
 import { AegisError } from "./errors.ts";
 import { parse } from "./parser.ts";
-import { applyBin, truthy, typeOf, type Value } from "./value.ts";
+import { applyBin, freshVec, isVec, negVec, truthy, typeOf, type Value } from "./value.ts";
 
 export const Op = {
   CONST: 1,
@@ -51,6 +51,20 @@ export const Op = {
   ITER: 45,
   RANGE: 46,
   NEXT: 47,
+  ADD_LL: 48,
+  SUB_LL: 49,
+  MUL_LL: 50,
+  ADD_LK: 51,
+  SUB_LK: 52,
+  MUL_LK: 53,
+  RANGE_OK: 54,
+  JUMP_RANGE: 55,
+  STEP_JUMP: 56,
+  UNLESS_LT: 57,
+  UNLESS_LE: 58,
+  UNLESS_GT: 59,
+  UNLESS_GE: 60,
+  VEC: 61,
 } as const;
 
 const OP_NAME = [
@@ -102,6 +116,20 @@ const OP_NAME = [
   "ITER",
   "RANGE",
   "NEXT",
+  "ADD_LL",
+  "SUB_LL",
+  "MUL_LL",
+  "ADD_LK",
+  "SUB_LK",
+  "MUL_LK",
+  "RANGE_OK",
+  "JUMP_RANGE",
+  "STEP_JUMP",
+  "UNLESS_LT",
+  "UNLESS_LE",
+  "UNLESS_GT",
+  "UNLESS_GE",
+  "VEC",
 ];
 
 export type Upvalue = { local: boolean; index: number };
@@ -112,6 +140,7 @@ export type Chunk = {
   ops: number[];
   a: number[];
   b: number[];
+  c: number[];
   lines: number[];
   cols: number[];
   consts: Value[];
@@ -203,6 +232,7 @@ class Compiler {
       ops: [],
       a: [],
       b: [],
+      c: [],
       lines: [],
       cols: [],
       consts: [],
@@ -265,8 +295,10 @@ class Compiler {
         this.storeBinding(stmt.name, stmt.line, stmt.col);
         return;
       case "assign":
-        this.compileExpr(stmt.expr);
-        this.storeExisting(stmt.name, stmt.line, stmt.col);
+        if (!this.fuseAssign(stmt)) {
+          this.compileExpr(stmt.expr);
+          this.storeExisting(stmt.name, stmt.line, stmt.col);
+        }
         return;
       case "indexAssign":
         this.compileExpr(stmt.target);
@@ -333,8 +365,7 @@ class Compiler {
   }
 
   private compileIf(stmt: Extract<Stmt, { type: "if" }>) {
-    this.compileExpr(stmt.cond);
-    const elseJump = this.emit(Op.JUMP_IF_FALSE_POP);
+    const elseJump = this.compileUnless(stmt.cond);
     const saved = this.snapshot();
     this.enterScope(stmt.then);
     this.known = saved;
@@ -351,8 +382,7 @@ class Compiler {
 
   private compileWhile(stmt: Extract<Stmt, { type: "while" }>) {
     const start = this.chunk.ops.length;
-    this.compileExpr(stmt.cond);
-    const exit = this.emit(Op.JUMP_IF_FALSE_POP);
+    const exit = this.compileUnless(stmt.cond);
     const saved = this.snapshot();
     this.enterScope(stmt.body);
     this.known = saved;
@@ -362,6 +392,10 @@ class Compiler {
 
   private compileFor(stmt: Extract<Stmt, { type: "for" }>) {
     const rangeArgs = this.rangeCall(stmt.expr);
+    if (rangeArgs && !this.captured.has(stmt.name)) {
+      this.compileCounted(stmt, rangeArgs);
+      return;
+    }
     if (rangeArgs) {
       if (rangeArgs.length === 1) {
         this.emit(Op.CONST, this.constIndex(0));
@@ -398,6 +432,85 @@ class Compiler {
     this.emit(Op.JUMP, 0, loop - this.chunk.ops.length - 1);
     this.patch(exit);
     this.endScope();
+  }
+
+  private compileCounted(stmt: Extract<Stmt, { type: "for" }>, args: Expr[]) {
+    this.beginScope();
+    const item = this.addLocal(stmt.name, stmt.line, stmt.col);
+    const end = this.addLocal("*e", stmt.line, stmt.col);
+    const step = this.addLocal("*s", stmt.line, stmt.col);
+    this.hoist(stmt.body);
+    if (args.length === 1) this.emit(Op.CONST, this.constIndex(0));
+    else this.compileExpr(args[0]);
+    this.emit(Op.SET_LOCAL, item.slot, 1);
+    this.compileExpr(args.length === 1 ? args[0] : args[1]);
+    this.emit(Op.SET_LOCAL, end.slot, 1);
+    if (args.length === 3) this.compileExpr(args[2]);
+    else this.emit(Op.CONST, this.constIndex(1));
+    this.emit(Op.SET_LOCAL, step.slot, 1);
+    this.emit3(Op.RANGE_OK, item.slot, end.slot, step.slot);
+    const loop = this.chunk.ops.length;
+    const exit = this.emit3(Op.JUMP_RANGE, item.slot, 0, end.slot);
+    this.emitRefresh();
+    const saved = this.snapshot();
+    this.compileStmts(stmt.body);
+    this.known = saved;
+    this.emit3(Op.STEP_JUMP, item.slot, loop - this.chunk.ops.length - 1, step.slot);
+    this.patch(exit);
+    this.endScope();
+  }
+
+  private compileUnless(expr: Expr): number {
+    if (expr.type === "binary") {
+      const left = this.localSlot(expr.left);
+      const right = this.localSlot(expr.right);
+      if (left !== null && right !== null) {
+        const op =
+          expr.op === "<"
+            ? Op.UNLESS_LT
+            : expr.op === "<="
+              ? Op.UNLESS_LE
+              : expr.op === ">"
+                ? Op.UNLESS_GT
+                : expr.op === ">="
+                  ? Op.UNLESS_GE
+                  : 0;
+        if (op) return this.emit3(op, left, 0, right);
+      }
+    }
+    this.compileExpr(expr);
+    return this.emit(Op.JUMP_IF_FALSE_POP);
+  }
+
+  private fuseAssign(stmt: Extract<Stmt, { type: "assign" }>): boolean {
+    const dest = this.findLocal(stmt.name);
+    if (!dest) return false;
+    const expr = stmt.expr;
+    if (expr.type !== "binary") return false;
+    if (expr.op !== "+" && expr.op !== "-" && expr.op !== "*") return false;
+    const left = this.localSlot(expr.left);
+    const right = this.localSlot(expr.right);
+    if (left !== null && right !== null) {
+      const op = expr.op === "+" ? Op.ADD_LL : expr.op === "-" ? Op.SUB_LL : Op.MUL_LL;
+      this.emit3(op, dest.slot, left, right);
+      return true;
+    }
+    if (left !== null && expr.right.type === "number") {
+      const op = expr.op === "+" ? Op.ADD_LK : expr.op === "-" ? Op.SUB_LK : Op.MUL_LK;
+      this.emit3(op, dest.slot, left, this.constIndex(expr.right.value));
+      return true;
+    }
+    if (right !== null && expr.left.type === "number" && expr.op !== "-") {
+      const op = expr.op === "+" ? Op.ADD_LK : Op.MUL_LK;
+      this.emit3(op, dest.slot, right, this.constIndex(expr.left.value));
+      return true;
+    }
+    return false;
+  }
+
+  private localSlot(expr: Expr): number | null {
+    if (expr.type !== "ident") return null;
+    return this.findLocal(expr.name)?.slot ?? null;
   }
 
   private compileGuard(stmt: Extract<Stmt, { type: "guard" }>) {
@@ -442,6 +555,11 @@ class Compiler {
 
   private compileExpr(expr: Expr) {
     this.at(expr);
+    const folded = evalConst(expr, this.known);
+    if (folded !== undefined && (expr.type !== "ident" || typeof folded !== "object")) {
+      this.emitValue(folded);
+      return;
+    }
     switch (expr.type) {
       case "number":
         this.emit(Op.CONST, this.constIndex(expr.value));
@@ -461,6 +579,10 @@ class Compiler {
       case "list":
         for (const item of expr.items) this.compileExpr(item);
         this.emit(Op.LIST, expr.items.length);
+        return;
+      case "vec":
+        for (const item of expr.items) this.compileExpr(item);
+        this.emit(Op.VEC, expr.items.length);
         return;
       case "seal":
         for (const field of expr.fields) {
@@ -707,13 +829,29 @@ class Compiler {
     return consts.length - 1;
   }
 
-  private emit(op: number, a = 0, b = 0, line = this.line, col = this.col): number {
+  private emit(op: number, a = 0, b = 0, line = this.line, col = this.col, c = 0): number {
     this.chunk.ops.push(op);
     this.chunk.a.push(a);
     this.chunk.b.push(b);
+    this.chunk.c.push(c);
     this.chunk.lines.push(line);
     this.chunk.cols.push(col);
     return this.chunk.ops.length - 1;
+  }
+
+  private emit3(op: number, a: number, b: number, c: number): number {
+    return this.emit(op, a, b, this.line, this.col, c);
+  }
+
+  private emitValue(value: Value) {
+    if (value === null) this.emit(Op.NULL);
+    else if (value === true) this.emit(Op.TRUE);
+    else if (value === false) this.emit(Op.FALSE);
+    else if (typeof value === "number" || typeof value === "string" || isVec(value)) {
+      this.emit(Op.CONST, this.constIndex(value));
+    } else {
+      this.emit(Op.NULL);
+    }
   }
 
   private patch(at: number) {
@@ -748,6 +886,7 @@ function evalConst(expr: Expr, known: Map<string, Knowledge>): Value | undefined
       const value = evalConst(expr.expr, known);
       if (value === undefined) return undefined;
       if (expr.op === "not") return !truthy(value);
+      if (isVec(value)) return negVec(value);
       if (typeof value !== "number") return undefined;
       return -value;
     }
@@ -782,6 +921,15 @@ function evalConst(expr: Expr, known: Map<string, Knowledge>): Value | undefined
       } catch {
         return undefined;
       }
+    }
+    case "vec": {
+      const nums: number[] = [];
+      for (const item of expr.items) {
+        const value = evalConst(item, known);
+        if (typeof value !== "number") return undefined;
+        nums.push(value);
+      }
+      return freshVec(nums);
     }
     default:
       return undefined;
@@ -831,7 +979,7 @@ function assignedNames(stmts: Stmt[]): Set<string> {
       visitExpr(expr.callee);
       expr.args.forEach(visitExpr);
     }
-    if (expr.type === "list") expr.items.forEach(visitExpr);
+    if (expr.type === "list" || expr.type === "vec") expr.items.forEach(visitExpr);
     if (expr.type === "seal") expr.fields.forEach((field) => visitExpr(field.expr));
     if (expr.type === "index" || expr.type === "member") visitExpr(expr.target);
     if (expr.type === "index") visitExpr(expr.index);
@@ -938,7 +1086,7 @@ function walkExpr(expr: Expr, scopes: Set<string>[], mine: Set<string>, captured
     walkExpr(expr.callee, scopes, mine, captured);
     expr.args.forEach((arg) => walkExpr(arg, scopes, mine, captured));
   }
-  if (expr.type === "list") expr.items.forEach((item) => walkExpr(item, scopes, mine, captured));
+  if (expr.type === "list" || expr.type === "vec") expr.items.forEach((item) => walkExpr(item, scopes, mine, captured));
   if (expr.type === "seal") expr.fields.forEach((field) => walkExpr(field.expr, scopes, mine, captured));
   if (expr.type === "index") {
     walkExpr(expr.target, scopes, mine, captured);
@@ -968,7 +1116,7 @@ function findNestedFns(expr: Expr, mine: Set<string>, captured: Set<string>) {
     findNestedFns(expr.callee, mine, captured);
     expr.args.forEach((arg) => findNestedFns(arg, mine, captured));
   }
-  if (expr.type === "list") expr.items.forEach((item) => findNestedFns(item, mine, captured));
+  if (expr.type === "list" || expr.type === "vec") expr.items.forEach((item) => findNestedFns(item, mine, captured));
   if (expr.type === "seal") expr.fields.forEach((field) => findNestedFns(field.expr, mine, captured));
   if (expr.type === "index") {
     findNestedFns(expr.target, mine, captured);
