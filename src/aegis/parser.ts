@@ -2,7 +2,8 @@ import type { Expr, Stmt } from "./ast.ts";
 import { AegisError } from "./errors.ts";
 import { lex, type Token, type TokenType } from "./lexer.ts";
 
-const TYPES = new Set(["number", "text", "bool", "list", "fn", "null"]);
+const TYPES = new Set(["number", "text", "bool", "list", "fn", "null", "seal"]);
+const PERMITS = new Set(["clock", "entropy"]);
 
 export function parse(source: string): Stmt[] {
   return new Parser(lex(source)).parse();
@@ -11,6 +12,7 @@ export function parse(source: string): Stmt[] {
 class Parser {
   private i = 0;
   private fnDepth = 0;
+  private nest = 0;
   private readonly tokens: Token[];
 
   constructor(tokens: Token[]) {
@@ -36,6 +38,7 @@ class Parser {
     if (this.check("for")) return this.forStmt();
     if (this.check("return")) return this.returnStmt();
     if (this.check("guard")) return this.guardStmt();
+    if (this.check("permit")) return this.permitStmt();
     if (this.check("say")) return this.sayStmt();
     if (this.check("{")) {
       const tok = this.peek();
@@ -57,6 +60,16 @@ class Parser {
           type: "indexAssign",
           target: expr.target,
           index: expr.index,
+          expr: value,
+          line: expr.line,
+          col: expr.col,
+        };
+      }
+      if (expr.type === "member") {
+        return {
+          type: "fieldAssign",
+          target: expr.target,
+          name: expr.name,
           expr: value,
           line: expr.line,
           col: expr.col,
@@ -139,8 +152,25 @@ class Parser {
     return { type: "say", expr, line: tok.line, col: tok.col };
   }
 
+  private permitStmt(): Stmt {
+    const tok = this.advance();
+    if (this.fnDepth !== 0 || this.nest !== 0) {
+      throw new AegisError("'permit' is only allowed at the top level", tok.line, tok.col);
+    }
+    const name = this.consume("ident", "expected an effect name after permit");
+    if (!PERMITS.has(name.lexeme)) {
+      throw new AegisError(
+        `unknown permit '${name.lexeme}' — clock or entropy`,
+        name.line,
+        name.col,
+      );
+    }
+    return { type: "permit", name: name.lexeme, line: tok.line, col: tok.col };
+  }
+
   private block(): Stmt[] {
     this.consume("{", "expected '{'");
+    this.nest += 1;
     const stmts: Stmt[] = [];
     while (true) {
       this.skipNl();
@@ -148,6 +178,7 @@ class Parser {
       stmts.push(this.statementBody());
       this.endStmt();
     }
+    this.nest -= 1;
     this.consume("}", "expected '}'");
     return stmts;
   }
@@ -309,6 +340,11 @@ class Parser {
         expr = { type: "index", target: expr, index, line: expr.line, col: expr.col };
         continue;
       }
+      if (this.match(".")) {
+        const name = this.consume("ident", "expected a field name");
+        expr = { type: "member", target: expr, name: name.lexeme, line: expr.line, col: expr.col };
+        continue;
+      }
       break;
     }
     return expr;
@@ -355,13 +391,40 @@ class Parser {
       return { type: "list", items, line: mark.line, col: mark.col };
     }
     if (tok.type === "fn") return this.anonFn();
+    if (tok.type === "seal") return this.sealExpr();
     throw new AegisError("expected an expression", tok.line, tok.col);
+  }
+
+  private sealExpr(): Expr {
+    const tok = this.advance();
+    this.consume("{", "expected '{'");
+    const fields: { name: string; expr: Expr }[] = [];
+    const seen = new Set<string>();
+    this.skipNl();
+    while (!this.check("}") && !this.check("eof")) {
+      const name = this.consume("ident", "expected a field name");
+      if (seen.has(name.lexeme)) {
+        throw new AegisError(`duplicate field '${name.lexeme}'`, name.line, name.col);
+      }
+      seen.add(name.lexeme);
+      this.consume(":", "expected ':'");
+      fields.push({ name: name.lexeme, expr: this.expression() });
+      this.match(",");
+      this.skipNl();
+    }
+    this.consume("}", "expected '}'");
+    return { type: "seal", fields, line: tok.line, col: tok.col };
   }
 
   private typeName(): string {
     const tok = this.peek();
     const name =
-      tok.type === "ident" || tok.type === "fn" || tok.type === "null" ? tok.lexeme : "";
+      tok.type === "ident" ||
+      tok.type === "fn" ||
+      tok.type === "null" ||
+      tok.type === "seal"
+        ? tok.lexeme
+        : "";
     if (!TYPES.has(name)) {
       throw new AegisError(
         name ? `unknown type '${name}'` : "expected a type name",

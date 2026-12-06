@@ -17,6 +17,8 @@ const KEYWORDS = new Set([
   "return",
   "guard",
   "say",
+  "permit",
+  "seal",
   "true",
   "false",
   "null",

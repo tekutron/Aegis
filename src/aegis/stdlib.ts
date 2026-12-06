@@ -1,6 +1,21 @@
-import { Env, type Value, deepEqual, display, typeOf } from "./value.ts";
+import { type Value, deepEqual, display, typeOf } from "./value.ts";
 
-const RANGE_CAP = 100_000;
+export const RANGE_CAP = 100_000;
+
+export function rangeSpan(start: number, end: number, step: number) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || !Number.isInteger(step)) {
+    throw new Error("range() expects an integer");
+  }
+  if (step === 0) throw new Error("range() step cannot be 0");
+  let count = 0;
+  if (step > 0) {
+    if (end > start) count = Math.ceil((end - start) / step);
+  } else if (start > end) {
+    count = Math.ceil((start - end) / -step);
+  }
+  if (!Number.isFinite(count) || count > RANGE_CAP) throw new Error("range() is too large");
+  return count;
+}
 
 function expectArity(name: string, args: Value[], min: number, max = min) {
   if (args.length < min || args.length > max) {
@@ -42,24 +57,36 @@ function indexAt(length: number, index: number): number {
   return index < 0 ? length + index : index;
 }
 
-export function installStdlib(env: Env) {
-  const def = (name: string, call: (args: Value[]) => Value) => {
-    env.define(name, { kind: "native", name, call }, 1, 1);
+export function createBuiltins(permits: Set<string>): Map<string, Value> {
+  const builtins = new Map<string, Value>();
+
+  const def = (name: string, effect: string | null, call: (args: Value[]) => Value) => {
+    builtins.set(name, {
+      kind: "native",
+      name,
+      effect,
+      call: (args) => {
+        if (effect && !permits.has(effect)) {
+          throw new Error(`${name}() is sealed — add 'permit ${effect}'`);
+        }
+        return call(args);
+      },
+    });
   };
 
-  def("len", (args) => {
+  def("len", null, (args) => {
     expectArity("len", args, 1);
     const value = args[0];
     if (typeof value === "string" || Array.isArray(value)) return value.length;
     throw new Error("len() expects text or a list");
   });
 
-  def("str", (args) => {
+  def("str", null, (args) => {
     expectArity("str", args, 1);
     return display(args[0], false);
   });
 
-  def("num", (args) => {
+  def("num", null, (args) => {
     expectArity("num", args, 1);
     const value = args[0];
     if (typeof value === "number") return value;
@@ -71,34 +98,34 @@ export function installStdlib(env: Env) {
     throw new Error("num() expects text or a number");
   });
 
-  def("type", (args) => {
+  def("type", null, (args) => {
     expectArity("type", args, 1);
     return typeOf(args[0]);
   });
 
-  def("abs", (args) => {
+  def("abs", null, (args) => {
     expectArity("abs", args, 1);
     return Math.abs(expectNumber(args[0], "abs()"));
   });
 
-  def("floor", (args) => {
+  def("floor", null, (args) => {
     expectArity("floor", args, 1);
     return Math.floor(expectNumber(args[0], "floor()"));
   });
 
-  def("min", (args) => {
+  def("min", null, (args) => {
     const nums = numbersFrom("min", args);
     if (nums.length === 0) throw new Error("min() expects a number");
     return Math.min(...nums);
   });
 
-  def("max", (args) => {
+  def("max", null, (args) => {
     const nums = numbersFrom("max", args);
     if (nums.length === 0) throw new Error("max() expects a number");
     return Math.max(...nums);
   });
 
-  def("sum", (args) => {
+  def("sum", null, (args) => {
     expectArity("sum", args, 1);
     const list = expectList(args[0], "sum()");
     let total = 0;
@@ -106,7 +133,7 @@ export function installStdlib(env: Env) {
     return total;
   });
 
-  def("range", (args) => {
+  def("range", null, (args) => {
     expectArity("range", args, 1, 3);
     let start = 0;
     let end: number;
@@ -121,37 +148,31 @@ export function installStdlib(env: Env) {
       end = expectInt(args[1], "range()");
       step = expectInt(args[2], "range()");
     }
-    if (step === 0) throw new Error("range() step cannot be 0");
+    rangeSpan(start, end, step);
     const out: number[] = [];
     if (step > 0) {
-      for (let n = start; n < end; n += step) {
-        out.push(n);
-        if (out.length > RANGE_CAP) throw new Error("range() is too large");
-      }
+      for (let n = start; n < end; n += step) out.push(n);
     } else {
-      for (let n = start; n > end; n += step) {
-        out.push(n);
-        if (out.length > RANGE_CAP) throw new Error("range() is too large");
-      }
+      for (let n = start; n > end; n += step) out.push(n);
     }
     return out;
   });
 
-  def("push", (args) => {
+  def("push", null, (args) => {
     expectArity("push", args, 2);
     const list = expectList(args[0], "push()");
     list.push(args[1]);
     return list;
   });
 
-  def("pop", (args) => {
+  def("pop", null, (args) => {
     expectArity("pop", args, 1);
     const list = expectList(args[0], "pop()");
     if (list.length === 0) throw new Error("pop() on an empty list");
     return list.pop() ?? null;
   });
 
-  def("slice", (args) => {
+  def("slice", null, (args) => {
     expectArity("slice", args, 2, 3);
     const list = expectList(args[0], "slice()");
     const start = indexAt(list.length, expectInt(args[1], "slice()"));
@@ -159,19 +180,19 @@ export function installStdlib(env: Env) {
     return list.slice(start, end);
   });
 
-  def("reverse", (args) => {
+  def("reverse", null, (args) => {
     expectArity("reverse", args, 1);
     return [...expectList(args[0], "reverse()")].reverse();
   });
 
-  def("join", (args) => {
+  def("join", null, (args) => {
     expectArity("join", args, 1, 2);
     const list = expectList(args[0], "join()");
     const sep = args.length === 2 ? expectText(args[1], "join()") : "";
     return list.map((item) => display(item, false)).join(sep);
   });
 
-  def("split", (args) => {
+  def("split", null, (args) => {
     expectArity("split", args, 2);
     const text = expectText(args[0], "split()");
     const sep = expectText(args[1], "split()");
@@ -179,17 +200,17 @@ export function installStdlib(env: Env) {
     return text.split(sep);
   });
 
-  def("upper", (args) => {
+  def("upper", null, (args) => {
     expectArity("upper", args, 1);
     return expectText(args[0], "upper()").toUpperCase();
   });
 
-  def("lower", (args) => {
+  def("lower", null, (args) => {
     expectArity("lower", args, 1);
     return expectText(args[0], "lower()").toLowerCase();
   });
 
-  def("contains", (args) => {
+  def("contains", null, (args) => {
     expectArity("contains", args, 2);
     const hay = args[0];
     if (typeof hay === "string") {
@@ -198,4 +219,29 @@ export function installStdlib(env: Env) {
     if (Array.isArray(hay)) return hay.some((item) => deepEqual(item, args[1]));
     throw new Error("contains() expects text or a list");
   });
+
+  def("hash", null, (args) => {
+    expectArity("hash", args, 1);
+    const text = expectText(args[0], "hash()");
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return hash >>> 0;
+  });
+
+  def("clock", "clock", (args) => {
+    expectArity("clock", args, 0);
+    return Date.now();
+  });
+
+  def("roll", "entropy", (args) => {
+    expectArity("roll", args, 1);
+    const bound = expectInt(args[0], "roll()");
+    if (bound <= 0) throw new Error("roll() bound must be positive");
+    return Math.floor(Math.random() * bound);
+  });
+
+  return builtins;
 }

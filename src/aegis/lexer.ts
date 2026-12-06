@@ -15,6 +15,8 @@ export type TokenType =
   | "return"
   | "guard"
   | "say"
+  | "permit"
+  | "seal"
   | "true"
   | "false"
   | "null"
@@ -28,6 +30,7 @@ export type TokenType =
   | "}"
   | "["
   | "]"
+  | "."
   | ","
   | ":"
   | "="
@@ -67,6 +70,8 @@ const KEYWORDS: Record<string, TokenType> = {
   return: "return",
   guard: "guard",
   say: "say",
+  permit: "permit",
+  seal: "seal",
   true: "true",
   false: "false",
   null: "null",
@@ -219,6 +224,7 @@ export function lex(source: string, options: LexOptions = {}): Token[] {
       "}": "}",
       "[": "[",
       "]": "]",
+      ".": ".",
       ",": ",",
       ":": ":",
       "=": "=",

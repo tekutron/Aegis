@@ -122,4 +122,102 @@ say not (1 is text)
     assert.equal(result.ok, true, result.error?.message);
     assert.deepEqual(result.lines, ["true", "true", "true"]);
   });
+
+  it("erases a shield it can prove and keeps the live one", () => {
+    const result = run(`
+fn id(n) {
+  guard n is number
+  guard n is number
+  return n
+}
+say id(4)
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, ["4"]);
+    assert.equal(result.core?.live, 1);
+    assert.ok((result.core?.proved ?? 0) >= 1);
+  });
+
+  it("refuses an impossible shield before running", () => {
+    const result = run(`
+fn bad() {
+  guard 1 > 2 : "no"
+  return 1
+}
+say bad()
+`);
+    assert.equal(result.ok, false);
+    assert.match(result.error?.message ?? "", /shield is impossible/);
+  });
+
+  it("traps integer overflow", () => {
+    const result = run(`say 9007199254740991 + 1`);
+    assert.equal(result.ok, false);
+    assert.match(result.error?.message ?? "", /integer overflow/);
+  });
+
+  it("seals a record and refuses a new field", () => {
+    const result = run(`
+let vault = seal { owner: "ada", balance: 80 }
+say vault.owner
+vault.balance = 55
+say vault.balance
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, ["ada", "55"]);
+    const extra = run(`
+let vault = seal { owner: "ada" }
+vault.note = "no"
+`);
+    assert.equal(extra.ok, false);
+    assert.match(extra.error?.message ?? "", /seal is closed/);
+  });
+
+  it("keeps clock sealed until a permit opens it", () => {
+    const denied = run(`say clock()`);
+    assert.equal(denied.ok, false);
+    assert.match(denied.error?.message ?? "", /permit clock/);
+    const opened = run(`permit clock\nsay clock() is number`);
+    assert.equal(opened.ok, true, opened.error?.message);
+    assert.deepEqual(opened.lines, ["true"]);
+  });
+
+  it("hashes the same text to the same number", () => {
+    const result = run(`say hash("aegis")\nsay hash("aegis")`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(result.lines[0], result.lines[1]);
+    assert.match(result.lines[0] ?? "", /^\d+$/);
+  });
+
+  it("gives each loop closure its own binding", () => {
+    const result = run(`
+fn collect() {
+  let out = []
+  for n in [1, 2, 3] {
+    push(out, fn() { return n })
+  }
+  return out
+}
+let fs = collect()
+say fs[0]()
+say fs[1]()
+say fs[2]()
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, ["1", "2", "3"]);
+  });
+
+  it("sees a let that lands after the closure is built", () => {
+    const result = run(`
+fn demo() {
+  let f = fn() { return n }
+  let n = 4
+  return f()
+}
+say demo()
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, ["4"]);
+  });
 });
+

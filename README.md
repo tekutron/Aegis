@@ -1,24 +1,30 @@
 # Aegis Programming
 
-Aegis is a small programming language with shields built in. A `guard` runs before a function body can continue. If it fails, the program stops on that line.
+Aegis is a programming language that compiles to a sealed core. A `guard` is a shield. If the core can prove it, the check is erased and costs nothing. If the core can prove it is false, the program is refused before it runs. If neither can be proved, the shield stays and stops the program on that line.
 
-The studio in this project lexes, parses, and runs Aegis in the browser. Nothing is sent to a server.
+Effects stay shut. `clock` and `roll` do nothing until a `permit` opens them. Integers trap on overflow instead of wrapping. A `seal` cannot grow new fields.
+
+The studio lexes, compiles, and runs Aegis in the browser. Nothing is sent to a server.
 
 Licensed under the [MIT License](LICENSE).
 
 ## A program
 
 ```aegis
-fn withdraw(balance, amount) {
+fn transfer(balance, amount) {
   guard balance is number
   guard amount is number
   guard amount > 0 : "amount must be positive"
-  guard amount <= balance : "shield holds — not enough funds"
+  guard amount <= balance : "shield holds"
+  guard balance is number
   return balance - amount
 }
 
-say withdraw(80, 25)
+let vault = seal { owner: "ada", balance: 80 }
+say transfer(vault.balance, 25)
 ```
+
+The second `guard balance is number` is erased. `balance` was already proved to be a number, and nothing in the function assigns it.
 
 `say` writes a line. `let` introduces a name. `fn` defines a function. `#` starts a comment.
 
@@ -30,12 +36,13 @@ say withdraw(80, 25)
 | text | `"Aegis"` | `s is text` |
 | bool | `true`, `false` | `b is bool` |
 | list | `[1, 2, 3]` | `xs is list` |
+| seal | `seal { name: "ada" }` | `row is seal` |
 | function | `fn(n) { return n }` | `f is fn` |
 | null | `null` | `x is null` |
 
 Only `false` and `null` are falsy. `0` and `""` still pass an `if` or a `guard`.
 
-`+` adds numbers. If either side is text, it joins them. `and` / `or` short-circuit and return the deciding value.
+`+` adds numbers. If either side is text, it joins them. Integer `+`, `-`, and `*` trap with `integer overflow` instead of wrapping past the safe integer range. `and` / `or` short-circuit and return the deciding value.
 
 ## Shields
 
@@ -50,7 +57,29 @@ fn fib(n) {
 }
 ```
 
-The text after `:` is the breach message. Without it, a failed guard says `guard failed`.
+The text after `:` is the breach message. Without it, a failed guard says `guard failed`. A shield the core can prove is omitted from the bytecode. A shield the core can disprove is a compile error: `shield is impossible`.
+
+## Seals
+
+```aegis
+let vault = seal { owner: "ada", balance: 80 }
+say vault.owner
+vault.balance = 55
+```
+
+Field names are fixed at the seal. `vault.note = "x"` is refused. Fields are read and written with `.name`, not an index.
+
+## Permits
+
+```aegis
+permit clock
+permit entropy
+
+say clock()
+say roll(6)
+```
+
+`permit` is only allowed at the top level, not inside a function or a block. `clock()` without `permit clock` stops with `clock() is sealed`. `hash(text)` is pure and needs no permit. `say` is the program's output port, not an effect you permit.
 
 ## Flow
 
@@ -72,13 +101,13 @@ for item in range(1, 4) {
 }
 ```
 
-`range(end)`, `range(start, end)`, and `range(start, end, step)` follow the half-open interval used by most languages: `range(1, 4)` is `1, 2, 3`.
+`range(end)`, `range(start, end)`, and `range(start, end, step)` follow the half-open interval used by most languages: `range(1, 4)` is `1, 2, 3`. A `for` over a direct `range(...)` call does not build the list.
 
 ## Builtins
 
-`len` `str` `num` `type` `range` `abs` `floor` `min` `max` `sum` `push` `pop` `slice` `reverse` `join` `split` `upper` `lower` `contains`
+`len` `str` `num` `type` `range` `abs` `floor` `min` `max` `sum` `push` `pop` `slice` `reverse` `join` `split` `upper` `lower` `contains` `hash`
 
-`push` and `pop` change the list you pass in. `reverse` and `slice` return a new list.
+`clock` and `roll` need a permit. `push` and `pop` change the list you pass in. `reverse` and `slice` return a new list.
 
 ## Layout
 
@@ -86,8 +115,9 @@ The language lives in `src/aegis`:
 
 - `lexer.ts` tokens
 - `parser.ts` grammar
-- `interpret.ts` tree-walk evaluator
+- `compile.ts` bytecode and shield proofs
+- `vm.ts` stack core
 - `stdlib.ts` builtins
 - `examples.ts` programs shipped in the studio
 
-A run stops itself if it prints too much, recurses too deep, or takes too many steps.
+A run stops itself if it prints too much, recurses too deep, or takes too many cycles.

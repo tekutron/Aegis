@@ -21,10 +21,12 @@ export type Expr =
   | { type: "null"; line: number; col: number }
   | { type: "ident"; name: string; line: number; col: number }
   | { type: "list"; items: Expr[]; line: number; col: number }
+  | { type: "seal"; fields: { name: string; expr: Expr }[]; line: number; col: number }
   | { type: "unary"; op: "-" | "not"; expr: Expr; line: number; col: number }
   | { type: "binary"; op: BinOp; left: Expr; right: Expr; line: number; col: number }
   | { type: "call"; callee: Expr; args: Expr[]; line: number; col: number }
   | { type: "index"; target: Expr; index: Expr; line: number; col: number }
+  | { type: "member"; target: Expr; name: string; line: number; col: number }
   | { type: "fn"; params: string[]; body: Stmt[]; line: number; col: number };
 
 export type Stmt =
@@ -38,6 +40,14 @@ export type Stmt =
       line: number;
       col: number;
     }
+  | {
+      type: "fieldAssign";
+      target: Expr;
+      name: string;
+      expr: Expr;
+      line: number;
+      col: number;
+    }
   | { type: "expr"; expr: Expr; line: number; col: number }
   | { type: "say"; expr: Expr; line: number; col: number }
   | { type: "return"; expr: Expr | null; line: number; col: number }
@@ -46,4 +56,5 @@ export type Stmt =
   | { type: "while"; cond: Expr; body: Stmt[]; line: number; col: number }
   | { type: "for"; name: string; expr: Expr; body: Stmt[]; line: number; col: number }
   | { type: "fn"; name: string; params: string[]; body: Stmt[]; line: number; col: number }
-  | { type: "block"; body: Stmt[]; line: number; col: number };
+  | { type: "block"; body: Stmt[]; line: number; col: number }
+  | { type: "permit"; name: string; line: number; col: number };

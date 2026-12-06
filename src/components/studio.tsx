@@ -21,7 +21,7 @@ interface SavedProgram {
   updated: number;
 }
 
-const DRAFT_KEY = "aegis.draft.v1";
+const DRAFT_KEY = "aegis.draft.v2";
 const SAVED_KEY = "aegis.saved.v1";
 
 const GUIDE = [
@@ -31,7 +31,15 @@ const GUIDE = [
   },
   {
     title: "Shields",
-    body: "fn withdraw(balance, amount) { guard amount <= balance : \"not enough\" }. A failed guard stops the program on that line.",
+    body: "guard runs inside a function. If the core can prove it, the check is erased and costs nothing. If it can prove the shield is false, the program is refused before it runs.",
+  },
+  {
+    title: "Seals",
+    body: "seal { owner: \"ada\", balance: 80 } locks the field list. Read and write fields with a dot. A new field is refused.",
+  },
+  {
+    title: "Permits",
+    body: "clock() and roll(n) stay sealed. permit clock and permit entropy open them, and only at the top of the program. hash(text) needs no permit.",
   },
   {
     title: "Flow",
@@ -39,11 +47,11 @@ const GUIDE = [
   },
   {
     title: "Values",
-    body: "Numbers, text, true, false, null, and lists. Ask with is: n is number, name is text, xs is list, f is fn.",
+    body: "Numbers, text, true, false, null, lists, and seals. Ask with is: n is number, name is text, xs is list, row is seal. Integers trap on overflow instead of wrapping.",
   },
   {
     title: "Builtins",
-    body: "len, str, num, type, range, abs, floor, min, max, sum, push, pop, slice, reverse, join, split, upper, lower, contains.",
+    body: "len, str, num, type, range, abs, floor, min, max, sum, push, pop, slice, reverse, join, split, upper, lower, contains, hash. clock and roll need a permit.",
   },
 ];
 
@@ -164,8 +172,9 @@ export function Studio() {
 
   const status = useMemo(() => {
     if (!result) return "Write a program, then run it.";
-    if (result.ok) return `Shield held · ${result.steps} steps · ${result.ms} ms`;
-    return "Shield breached";
+    if (!result.ok) return "Shield breached";
+    const erased = result.core?.proved ?? 0;
+    return `Shield held · ${result.steps} cycles · ${erased} erased · ${result.ms} ms`;
   }, [result]);
 
   return (
@@ -176,7 +185,7 @@ export function Studio() {
         </div>
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-lg leading-tight font-semibold">Aegis</h1>
-          <p className="truncate text-xs text-muted">Programming language</p>
+          <p className="truncate text-xs text-muted">Sealed core</p>
         </div>
         <button
           type="button"
@@ -397,7 +406,7 @@ function Output({ result }: { result: RunResult | null }) {
       <div className="flex flex-1 flex-col justify-center gap-2 px-5 py-8">
         <p className="text-base font-medium">Nothing ran yet</p>
         <p className="text-sm leading-6 text-muted">
-          say writes a line here. A failed guard names the line that broke and stops the rest.
+          Run compiles to the core. Proved shields are erased. Effects stay shut unless a permit opens them.
         </p>
       </div>
     );
@@ -416,6 +425,7 @@ function Output({ result }: { result: RunResult | null }) {
           </div>
         </div>
       ) : null}
+      {result.core ? <CoreStrip result={result} /> : null}
       <div className="min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-sm leading-6" aria-live="polite">
         {result.lines.length === 0 && !result.error ? (
           <p className="font-sans text-sm text-muted">The program finished without saying anything.</p>
@@ -431,12 +441,29 @@ function Output({ result }: { result: RunResult | null }) {
   );
 }
 
+function CoreStrip({ result }: { result: RunResult }) {
+  const core = result.core;
+  if (!core) return null;
+  const effects = core.permits.length > 0 ? core.permits.join(", ") : "none";
+  return (
+    <div className="shrink-0 border-b border-line px-4 py-3 font-mono text-xs leading-5 text-muted">
+      <p className="text-fg">
+        {core.instructions} instructions · {core.proved} erased · {core.live} live
+      </p>
+      <p>effects {effects}</p>
+      {core.listing.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </div>
+  );
+}
+
 function Guide() {
   return (
     <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
       <p className="mb-4 text-sm leading-6 text-muted">
-        Aegis is a small language with shields built in. Comments start with #. Blocks use braces.
-        Text joins with +.
+        Aegis compiles to a sealed core. A proved shield is deleted. An impossible one is refused. Integers
+        cannot wrap. A seal cannot grow fields. clock and roll stay shut until a permit opens them.
       </p>
       <dl className="flex flex-col gap-4">
         {GUIDE.map((item) => (

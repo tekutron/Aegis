@@ -7,6 +7,51 @@ export interface Example {
 
 export const examples: Example[] = [
   {
+    id: "core",
+    title: "Core",
+    blurb: "Proved shields cost nothing",
+    source: `# Proved shields are erased. The second balance check never runs.
+
+fn transfer(balance, amount) {
+  guard balance is number
+  guard amount is number
+  guard amount > 0 : "amount must be positive"
+  guard amount <= balance : "shield holds"
+  guard balance is number
+  return balance - amount
+}
+
+let vault = seal { owner: "ada", balance: 80 }
+say transfer(vault.balance, 25)
+
+fn sumTo(n) {
+  guard n is number
+  guard n >= 0 : "n must be >= 0"
+  let total = 0
+  for i in range(0, n) {
+    total = total + i
+  }
+  return total
+}
+
+say sumTo(1000)
+say hash("aegis")
+`,
+  },
+  {
+    id: "permit",
+    title: "Permits",
+    blurb: "Effects stay shut until opened",
+    source: `# clock and roll are sealed. A permit opens one effect.
+
+permit clock
+permit entropy
+
+say clock() is number
+say roll(1)
+`,
+  },
+  {
     id: "greet",
     title: "First shield",
     blurb: "A function that refuses a bad name",
