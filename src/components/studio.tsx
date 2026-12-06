@@ -410,7 +410,7 @@ function Output({ result }: { result: RunResult | null }) {
       <div className="flex flex-1 flex-col justify-center gap-2 px-5 py-8">
         <p className="text-base font-medium">Nothing ran yet</p>
         <p className="text-sm leading-6 text-muted">
-          Run compiles to the core. Proved shields are erased. Effects stay shut unless a permit opens them.
+          Run compiles straight to JavaScript, so the loop is real machine code. Proved shields are erased in the core listing. Effects stay shut unless a permit opens them.
         </p>
       </div>
     );

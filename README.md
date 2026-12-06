@@ -26,7 +26,7 @@ say transfer(vault.balance, 25)
 
 The second `guard balance is number` is erased. `balance` was already proved to be a number, and nothing in the function assigns it.
 
-A `for` over `range` keeps the counter in a register. `total = total + i` is one instruction, not a trip through the stack. Comparisons that drive `if` and `while` do the same when both sides are locals.
+A `for` over `range` compiles to a JavaScript loop, which the machine can optimize. The listing in the studio is still the sealed core: proved shields are erased there, and an impossible shield is refused before the run.
 
 ## Vectors
 

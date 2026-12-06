@@ -1,5 +1,6 @@
 import { type Chunk, type Compiled, compile, countOps, listing, Op } from "./compile.ts";
 import { AegisError } from "./errors.ts";
+import { executeJs } from "./jsrun.ts";
 import { rangeSpan, createBuiltins } from "./stdlib.ts";
 import {
   applyBin,
@@ -65,13 +66,17 @@ export function runAegis(source: string): RunResult {
   } catch (err) {
     return finish(false, [], err, 0, started);
   }
-  const vm = new VM(compiled);
-  try {
-    vm.run();
-    return finish(true, vm.lines, null, vm.cycles, started, vm.profile());
-  } catch (err) {
-    return finish(false, vm.lines, err, vm.cycles, started, vm.profile());
-  }
+  const profile = (steps: number): CoreProfile => ({
+    cycles: steps,
+    instructions: countOps(compiled.chunk),
+    proved: compiled.proved,
+    live: compiled.live,
+    permits: compiled.permits,
+    listing: listing(compiled.chunk, 5),
+  });
+  const ran = executeJs(source, compiled.permits);
+  if (ran.ok) return finish(true, ran.lines, null, ran.steps, started, profile(ran.steps));
+  return finish(false, ran.lines, ran.error, ran.steps, started, profile(ran.steps));
 }
 
 function finish(
@@ -98,7 +103,7 @@ function finish(
   return { ok: false, lines, error: { message, line: 1, col: 1 }, steps, ms, core };
 }
 
-class VM {
+export class VM {
   lines: string[] = [];
   cycles = 0;
   private readonly compiled: Compiled;
