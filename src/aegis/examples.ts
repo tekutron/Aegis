@@ -1,0 +1,116 @@
+export interface Example {
+  id: string;
+  title: string;
+  blurb: string;
+  source: string;
+}
+
+export const examples: Example[] = [
+  {
+    id: "greet",
+    title: "First shield",
+    blurb: "A function that refuses a bad name",
+    source: `# A guard runs before the body can.
+
+fn greet(name) {
+  guard name is text : "name must be text"
+  guard len(name) > 0 : "name cannot be empty"
+  say "Shield up, " + name + "."
+}
+
+greet("Aegis")
+`,
+  },
+  {
+    id: "fib",
+    title: "Fibonacci",
+    blurb: "Recursion with a numeric shield",
+    source: `fn fib(n) {
+  guard n is number : "fib needs a number"
+  guard n >= 0 : "fib needs n >= 0"
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+say fib(10)
+`,
+  },
+  {
+    id: "fizz",
+    title: "Fizz buzz",
+    blurb: "else if, modulo, and range",
+    source: `for n in range(1, 16) {
+  if n % 15 == 0 {
+    say "FizzBuzz"
+  } else if n % 3 == 0 {
+    say "Fizz"
+  } else if n % 5 == 0 {
+    say "Buzz"
+  } else {
+    say n
+  }
+}
+`,
+  },
+  {
+    id: "vault",
+    title: "Vault breach",
+    blurb: "A guard that holds the line",
+    source: `fn withdraw(balance, amount) {
+  guard balance is number
+  guard amount is number
+  guard amount > 0 : "amount must be positive"
+  guard amount <= balance : "shield holds — not enough funds"
+  return balance - amount
+}
+
+let left = withdraw(80, 25)
+say "remaining " + str(left)
+
+# The next call is refused. Delete it to see a clean withdrawal.
+say withdraw(40, 100)
+`,
+  },
+  {
+    id: "scores",
+    title: "Score list",
+    blurb: "Lists, loops, and a mean",
+    source: `let scores = [18, 22, 15, 30, 27]
+let total = 0
+for s in scores {
+  total = total + s
+}
+
+say "count " + str(len(scores))
+say "sum " + str(total)
+say "mean " + str(total / len(scores))
+say "top " + str(max(scores))
+`,
+  },
+  {
+    id: "counter",
+    title: "Closure",
+    blurb: "A function that keeps its own count",
+    source: `fn makeCounter(start) {
+  guard start is number
+  let n = start
+  return fn() {
+    n = n + 1
+    return n
+  }
+}
+
+let next = makeCounter(0)
+say next()
+say next()
+say next()
+`,
+  },
+];
+
+export const blankProgram = `# New program
+
+say "The shield is listening."
+`;

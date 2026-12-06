@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #0b1118;
+  --color-surface: #121a24;
+  --color-raised: #1a2533;
+  --color-line: #2a3a4d;
+  --color-fg: #e7eef6;
+  --color-muted: #8ea0b5;
+  --color-primary: #3aa0e8;
+  --color-primary-fg: #061018;
+  --color-breach: #e07a4c;
+  --font-sans: "Outfit", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  html,
+  body {
+    height: 100%;
+    background: var(--color-bg);
+    color: var(--color-fg);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+  }
+}
+
+.tok-keyword {
+  color: var(--color-primary);
+}
+.tok-string {
+  color: var(--color-breach);
+}
+.tok-number {
+  color: var(--color-fg);
+}
+.tok-comment {
+  color: var(--color-muted);
+  font-style: italic;
+}
+.tok-op {
+  color: var(--color-muted);
+}
+.tok-ident,
+.tok-plain {
+  color: var(--color-fg);
+}
+
+.aegis-layer {
+  scrollbar-width: none;
+}
+.aegis-layer::-webkit-scrollbar {
+  display: none;
+}
+
+.aegis-input {
+  caret-color: var(--color-fg);
+}
+.aegis-input::selection {
+  background: color-mix(in srgb, var(--color-primary) 35%, transparent);
+  color: transparent;
+}
+
+.is-breach-line {
+  background: color-mix(in srgb, var(--color-breach) 16%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

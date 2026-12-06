@@ -1,0 +1,33 @@
+# Node
+node_modules/
+npm-debug.log*
+*.tsbuildinfo
+
+# Builds
+dist/
+.output/
+.nitro/
+.vercel/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Logs and OS junk
+*.log
+.DS_Store
+
+# Editor
+.idea/
+.vscode/
+
+# Local scratch
+artifacts/
+screenshots/
+coverage/
+
+# Preview runtime
+.grok/preview.log
+.grok/og-pending
+.grok/status
