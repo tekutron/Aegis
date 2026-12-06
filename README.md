@@ -42,11 +42,24 @@ let end = vec [12, 8]
 say lerp(start, end, 0.5)
 ```
 
-`+`, `-`, and `*` on two vectors of the same length run element by element. A number on either side broadcasts. `vec / number` scales. `dot`, `norm`, `dist`, `matmul`, and `softmax` are native loops over that packing. `lerp`, `clamp`, and `remap` cover the design cases. `matmul` takes two matrices, each a list of row vectors.
+`+`, `-`, and `*` on two vectors of the same length run element by element. A number on either side broadcasts. `vec / number` scales. `dot`, `norm`, `dist`, `matmul`, `softmax`, `rmsnorm`, `gelu`, `argmax`, and `attention` are native loops over that packing. `lerp`, `clamp`, and `remap` cover the design cases. `matmul` takes two matrices, each a list of row vectors. `attention` takes query, key, and value matrices the same way.
 
 A vector literal compiles to one template and is copied when it runs, so a later write cannot corrupt the template. `v[i] = n` updates that copy in place.
 
 `say` writes a line. `let` introduces a name. `fn` defines a function. `#` starts a comment.
+
+## A model, later
+
+A transformer step is `attention`, then `rmsnorm`, then a `gelu` layer, then `matmul`. Those kernels exist. A tokenizer, a training loop, a weight file, and a GPU do not. The studio example named Model is one attention step on two tokens, which is the shape, not a language model.
+
+The same loops are in [src/aegis/port/numeric.c](src/aegis/port/numeric.c). That file is the portable core: compile it with any C compiler, and a wasm or CUDA port starts there instead of in the JavaScript host. Scalar programs also lower to C through the port emitter (`emitC`), so a `for` over `range` can be built as a native binary. The browser run is still JavaScript, because that is the machine the studio has. When a counted loop cannot overflow a safe integer, the compiler emits a raw add and the check stays on the path that can.
+
+```aegis
+let q = [vec [1, 0], vec [0, 1]]
+let k = [vec [1, 0], vec [0, 1]]
+let v = [vec [2, 0], vec [0, 3]]
+say attention(q, k, v)[0]
+```
 
 ## Values
 

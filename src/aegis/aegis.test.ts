@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
+import { emitC } from "./cemit.ts";
 import { runAegis } from "./index.ts";
 
 function run(source: string) {
@@ -270,6 +275,40 @@ for i in range(0, 2) {
 `);
     assert.equal(result.ok, true, result.error?.message);
     assert.deepEqual(result.lines, ["vec [0, 2]", "vec [1, 2]"]);
+  });
+
+  it("runs one attention step of a tiny model", () => {
+    const result = run(`
+let q = [vec [1, 0], vec [0, 1]]
+let k = [vec [1, 0], vec [0, 1]]
+let v = [vec [2, 0], vec [0, 3]]
+let y = attention(q, k, v)
+say y[0]
+say argmax(y[0])
+say rmsnorm(vec [3, 4])
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(result.lines[1], "0");
+    assert.match(result.lines[0] ?? "", /^vec \[/);
+    assert.match(result.lines[2] ?? "", /^vec \[/);
+  });
+
+  it("ports a numeric program to C", () => {
+    const source = `
+fn sumTo(n) {
+  let total = 0
+  for i in range(0, n) { total = total + i }
+  return total
+}
+say sumTo(1000)
+`;
+    const dir = mkdtempSync(join(tmpdir(), "aegis-c-"));
+    const file = join(dir, "sum.c");
+    writeFileSync(file, emitC(source));
+    const bin = join(dir, "sum");
+    execFileSync("gcc", ["-O2", "-o", bin, file, "-lm"], { stdio: "pipe" });
+    const out = execFileSync(bin, { encoding: "utf8" });
+    assert.equal(out.trim(), "499500");
   });
 });
 

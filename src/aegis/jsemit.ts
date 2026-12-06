@@ -57,14 +57,49 @@ function exprHasFn(expr: Expr): boolean {
 
 type Bind = { js: string; fn: boolean };
 
+const SAFE = "9007199254740991";
+
+function literal(expr: Expr): number | null {
+  return expr.type === "number" && Number.isSafeInteger(expr.value) ? expr.value : null;
+}
+
+function loopPlain(body: Stmt[], index: string): { name: string; units: number; lit: number }[] | null {
+  const accs = new Map<string, { units: number; lit: number }>();
+  const walk = (stmts: Stmt[]): boolean => {
+    for (const stmt of stmts) {
+      if (stmt.type === "block") {
+        if (!walk(stmt.body)) return false;
+        continue;
+      }
+      if (stmt.type !== "assign" || stmt.name === index) return false;
+      const expr = stmt.expr;
+      if (expr.type !== "binary" || (expr.op !== "+" && expr.op !== "-")) return false;
+      let other: Expr;
+      if (expr.left.type === "ident" && expr.left.name === stmt.name) other = expr.right;
+      else if (expr.op === "+" && expr.right.type === "ident" && expr.right.name === stmt.name) other = expr.left;
+      else return false;
+      const row = accs.get(stmt.name) ?? { units: 0, lit: 0 };
+      if (other.type === "ident" && other.name === index) row.units += 1;
+      else if (other.type === "number" && Number.isSafeInteger(other.value)) row.lit += Math.abs(other.value);
+      else return false;
+      accs.set(stmt.name, row);
+    }
+    return true;
+  };
+  if (!walk(body)) return null;
+  return [...accs].map(([name, row]) => ({ name, units: row.units, lit: row.lit }));
+}
+
 export function emitJs(stmts: Stmt[]): string {
   return new Emitter().program(stmts);
 }
 
 class Emitter {
   private scopes: Map<string, Bind>[] = [new Map()];
+  private nums: Map<string, number | null>[] = [new Map()];
   private out: string[] = [];
   private tmp = 0;
+  private raw = false;
 
   program(stmts: Stmt[]): string {
     this.line("function __main() {");
@@ -83,15 +118,21 @@ class Emitter {
   }
 
   private block(stmts: Stmt[]) {
-    this.scopes.push(new Map());
+    this.pushScope();
     this.stmts(stmts);
-    this.scopes.pop();
+    this.popScope();
   }
 
   private stmts(stmts: Stmt[]) {
     for (const stmt of stmts) {
-      if (stmt.type === "let") this.line(`let ${this.define(stmt.name, false)};`);
-      if (stmt.type === "fn") this.line(`let ${this.define(stmt.name, true)};`);
+      if (stmt.type === "let") {
+        this.line(`let ${this.define(stmt.name, false)};`);
+        this.note(stmt.name, null);
+      }
+      if (stmt.type === "fn") {
+        this.line(`let ${this.define(stmt.name, true)};`);
+        this.note(stmt.name, null);
+      }
     }
     for (const stmt of stmts) this.stmt(stmt);
   }
@@ -103,6 +144,7 @@ class Emitter {
       case "let": {
         const js = this.lookup(stmt.name);
         this.line(`${js} = ${this.expr(stmt.expr)};`);
+        this.note(stmt.name, literal(stmt.expr));
         return;
       }
       case "fn": {
@@ -114,6 +156,7 @@ class Emitter {
         const js = this.lookup(stmt.name);
         if (js) this.line(`${js} = ${this.expr(stmt.expr)};`);
         else this.line(`rt.set(${JSON.stringify(stmt.name)}, ${this.expr(stmt.expr)}, ${stmt.line}, ${stmt.col});`);
+        this.note(stmt.name, literal(stmt.expr));
         return;
       }
       case "indexAssign":
@@ -185,32 +228,53 @@ class Emitter {
       const step = range.length === 3 ? this.expr(range[2]) : "1";
       this.line("{");
       this.line(`const r${id} = rt.bounds(${start}, ${end}, ${step}, ${stmt.line}, ${stmt.col});`);
-      this.line(`const up${id} = r${id}.step > 0;`);
+      this.line(
+        `if (r${id}.count > $fuel) { rt.steps = 8000000 - $fuel; rt.fail("shield stopped the program — too many steps", ${stmt.line}, ${stmt.col}); }`,
+      );
+      this.line(`$fuel -= r${id}.count;`);
       if (bodyHasFn(stmt.body)) {
         this.line(`let c${id} = r${id}.start;`);
+        this.line(`const up${id} = r${id}.step > 0;`);
         this.line(`while (up${id} ? c${id} < r${id}.end : c${id} > r${id}.end) {`);
-        this.scopes.push(new Map());
+        this.pushScope();
         const js = this.define(stmt.name, false);
+        this.note(stmt.name, null);
         this.line(`let ${js} = c${id};`);
-        this.fuel(stmt.line, stmt.col);
         this.stmts(stmt.body);
-        this.scopes.pop();
+        this.popScope();
         this.line(`c${id} = $add(c${id}, r${id}.step);`);
         this.line("}");
       } else {
-        this.scopes.push(new Map());
+        const plain = loopPlain(stmt.body, stmt.name);
+        const proved =
+          plain !== null && plain.every((acc) => typeof this.known(acc.name) === "number");
+        this.pushScope();
         const js = this.define(stmt.name, false);
+        this.note(stmt.name, null);
         this.line(`let ${js} = r${id}.start;`);
-        const saved = this.out;
-        this.out = [];
-        this.fuel(stmt.line, stmt.col);
-        this.stmts(stmt.body);
-        this.line(`${js} = $add(${js}, r${id}.step);`);
-        const body = this.out.join("\n");
-        this.out = saved;
-        this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${body}\n} }`);
-        this.line(`else { while (${js} > r${id}.end) {\n${body}\n} }`);
-        this.scopes.pop();
+        if (proved && plain) {
+          const growth = plain
+            .map((acc) => {
+              const init = Math.abs(this.known(acc.name) ?? 0);
+              return `(r${id}.count * r${id}.maxAbs * ${acc.units} + r${id}.count * ${acc.lit} + ${init}) <= ${SAFE}`;
+            })
+            .join(" && ");
+          const gate = growth ? `r${id}.exact && ${growth}` : `r${id}.exact`;
+          const rawBody = this.capture(stmt.body, true);
+          const slowBody = this.capture(stmt.body, false);
+          this.line(`if (${gate}) {`);
+          this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${rawBody}\n${js} = ${js} + r${id}.step;\n} }`);
+          this.line(`else { while (${js} > r${id}.end) {\n${rawBody}\n${js} = ${js} + r${id}.step;\n} }`);
+          this.line("} else {");
+          this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+          this.line(`else { while (${js} > r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+          this.line("}");
+        } else {
+          const slowBody = this.capture(stmt.body, false);
+          this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+          this.line(`else { while (${js} > r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+        }
+        this.popScope();
       }
       this.line("}");
       return;
@@ -218,12 +282,13 @@ class Emitter {
     this.line("{");
     this.line(`const a${id} = rt.iter(${this.expr(stmt.expr)}, ${stmt.line}, ${stmt.col});`);
     this.line(`for (let i${id} = 0; i${id} < a${id}.length; i${id}++) {`);
-    this.scopes.push(new Map());
+    this.pushScope();
     const js = this.define(stmt.name, false);
+    this.note(stmt.name, null);
     this.line(`let ${js} = a${id}[i${id}];`);
     this.fuel(stmt.line, stmt.col);
     this.stmts(stmt.body);
-    this.scopes.pop();
+    this.popScope();
     this.line("}");
     this.line("}");
   }
@@ -242,15 +307,19 @@ class Emitter {
   }
 
   private fnExpr(params: string[], body: Stmt[], name: string | null): string {
-    this.scopes.push(new Map());
-    const args = params.map((param) => this.define(param, false));
+    this.pushScope();
+    const args = params.map((param) => {
+      const js = this.define(param, false);
+      this.note(param, null);
+      return js;
+    });
     const saved = this.out;
     this.out = [];
     this.stmts(body);
     this.line("return null;");
     const bodySrc = this.out.join("\n");
     this.out = saved;
-    this.scopes.pop();
+    this.popScope();
     const label = name ? JSON.stringify(name) : "null";
     return `rt.fn(function(${args.join(", ")}) {\n${bodySrc}\n}, ${params.length}, ${label})`;
   }
@@ -305,6 +374,9 @@ class Emitter {
     if (expr.op === "is" && expr.right.type === "ident") {
       return `($type(${this.expr(expr.left)}) === ${JSON.stringify(expr.right.name)})`;
     }
+    if (this.raw && (expr.op === "+" || expr.op === "-")) {
+      return `(${this.expr(expr.left)} ${expr.op} ${this.expr(expr.right)})`;
+    }
     const op: Record<string, string> = {
       "+": "$add",
       "-": "$sub",
@@ -332,6 +404,45 @@ class Emitter {
     }
     const list = expr.args.map((arg) => this.expr(arg)).join(", ");
     return `rt.call(${this.expr(expr.callee)}, [${list}], ${expr.line}, ${expr.col})`;
+  }
+
+  private capture(stmts: Stmt[], raw: boolean): string {
+    const saved = this.out;
+    const savedRaw = this.raw;
+    this.out = [];
+    this.raw = raw;
+    this.stmts(stmts);
+    const body = this.out.join("\n");
+    this.out = saved;
+    this.raw = savedRaw;
+    return body;
+  }
+
+  private pushScope() {
+    this.scopes.push(new Map());
+    this.nums.push(new Map());
+  }
+
+  private popScope() {
+    this.scopes.pop();
+    this.nums.pop();
+  }
+
+  private note(name: string, value: number | null) {
+    for (let i = this.nums.length - 1; i >= 0; i--) {
+      if (this.nums[i].has(name)) {
+        this.nums[i].set(name, value);
+        return;
+      }
+    }
+    this.nums[this.nums.length - 1].set(name, value);
+  }
+
+  private known(name: string): number | null {
+    for (let i = this.nums.length - 1; i >= 0; i--) {
+      if (this.nums[i].has(name)) return this.nums[i].get(name) ?? null;
+    }
+    return null;
   }
 
   private define(name: string, fn: boolean): string {

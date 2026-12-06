@@ -27,7 +27,7 @@ export type JsOutcome = {
   error?: unknown;
 };
 
-type Span = { start: number; end: number; step: number };
+type Span = { start: number; end: number; step: number; count: number; maxAbs: number; exact: boolean };
 
 function num(op: string, left: Value, right: Value, run: (a: number, b: number) => number): Value {
   if (typeof left === "number" && typeof right === "number") {
@@ -204,8 +204,18 @@ function createRuntime(permits: string[]) {
         if (typeof start !== "number" || !Number.isInteger(start)) throw new Error("range() expects an integer");
         if (typeof end !== "number" || !Number.isInteger(end)) throw new Error("range() expects an integer");
         if (typeof step !== "number" || !Number.isInteger(step)) throw new Error("range() expects an integer");
-        rangeSpan(start, end, step);
-        return { start, end, step };
+        const count = rangeSpan(start, end, step);
+        let maxAbs = Math.max(Math.abs(start), Math.abs(end), Math.abs(step));
+        let exact =
+          Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(step);
+        if (count > 0) {
+          const last = start + (count - 1) * step;
+          const past = last + step;
+          exact = exact && Number.isSafeInteger(last) && Number.isSafeInteger(past);
+          maxAbs = Math.max(maxAbs, Math.abs(last), Math.abs(past));
+        }
+        if (!Number.isFinite(maxAbs)) exact = false;
+        return { start, end, step, count, maxAbs, exact };
       } catch (err) {
         if (err instanceof AegisError) throw err;
         const message = err instanceof Error ? err.message : "unknown error";

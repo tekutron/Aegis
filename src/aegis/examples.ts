@@ -183,6 +183,23 @@ say next()
 say next()
 `,
   },
+  {
+    id: "model",
+    title: "Model",
+    blurb: "One attention step, the shape of a model",
+    source: `# A language model is this block, repeated.
+# q, k, v are packed rows. attention, rmsnorm, and gelu are the core.
+
+let q = [vec [1, 0], vec [0, 1]]
+let k = [vec [1, 0], vec [0, 1]]
+let v = [vec [2, 0], vec [0, 3]]
+let y = attention(q, k, v)
+say y[0]
+say argmax(y[0])
+say rmsnorm(vec [3, 4])
+say gelu(vec [-1, 0, 2])
+`,
+  },
 ];
 
 export const blankProgram = `# New program

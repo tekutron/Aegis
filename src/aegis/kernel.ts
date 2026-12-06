@@ -144,4 +144,87 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     }
     return out;
   });
+
+  def("rmsnorm", (args) => {
+    if (args.length < 1 || args.length > 2) throw new Error("rmsnorm() expects 1 to 2 argument(s)");
+    const vec = expectVec(args[0], "rmsnorm()");
+    const weight = args.length === 2 ? expectVec(args[1], "rmsnorm()") : null;
+    if (weight) same(vec, weight, "rmsnorm()");
+    if (vec.data.length === 0) throw new Error("rmsnorm() expects a non-empty vector");
+    let sum = 0;
+    for (const n of vec.data) sum += n * n;
+    const scale = 1 / Math.sqrt(sum / vec.data.length + 1e-6);
+    const data = new Float64Array(vec.data.length);
+    for (let i = 0; i < data.length; i++) {
+      const w = weight ? weight.data[i] : 1;
+      data[i] = vec.data[i] * scale * w;
+    }
+    return freshVec(data);
+  });
+
+  def("gelu", (args) => {
+    if (args.length !== 1) throw new Error("gelu() expects 1 argument(s)");
+    const gelu1 = (x: number) => {
+      const inner = 0.7978845608028654 * (x + 0.044715 * x * x * x);
+      return 0.5 * x * (1 + Math.tanh(inner));
+    };
+    if (typeof args[0] === "number") return gelu1(args[0]);
+    const vec = expectVec(args[0], "gelu()");
+    const data = new Float64Array(vec.data.length);
+    for (let i = 0; i < data.length; i++) data[i] = gelu1(vec.data[i]);
+    return freshVec(data);
+  });
+
+  def("argmax", (args) => {
+    if (args.length !== 1) throw new Error("argmax() expects 1 argument(s)");
+    const vec = expectVec(args[0], "argmax()");
+    if (vec.data.length === 0) throw new Error("argmax() expects a non-empty vector");
+    let best = 0;
+    for (let i = 1; i < vec.data.length; i++) if (vec.data[i] > vec.data[best]) best = i;
+    return best;
+  });
+
+  def("attention", (args) => {
+    if (args.length !== 3) throw new Error("attention() expects 3 argument(s)");
+    const q = rowsOf(args[0], "attention()");
+    const k = rowsOf(args[1], "attention()");
+    const v = rowsOf(args[2], "attention()");
+    if (k.length !== v.length) throw new Error("attention() key and value lengths differ");
+    const d = q[0].data.length;
+    if (d === 0) throw new Error("attention() expects a non-empty vector");
+    const width = (rows: Vec[], name: string) => {
+      for (const row of rows) {
+        if (row.data.length !== d) throw new Error(`${name} rows differ in length`);
+      }
+    };
+    width(q, "attention()");
+    width(k, "attention()");
+    width(v, "attention()");
+    const scale = 1 / Math.sqrt(d);
+    const out: Vec[] = [];
+    for (let i = 0; i < q.length; i++) {
+      const scores = new Float64Array(k.length);
+      let max = -Infinity;
+      for (let j = 0; j < k.length; j++) {
+        let score = 0;
+        for (let t = 0; t < d; t++) score += q[i].data[t] * k[j].data[t];
+        scores[j] = score * scale;
+        if (scores[j] > max) max = scores[j];
+      }
+      const weight = new Float64Array(k.length);
+      let sum = 0;
+      for (let j = 0; j < k.length; j++) {
+        weight[j] = Math.exp(scores[j] - max);
+        sum += weight[j];
+      }
+      if (sum === 0) throw new Error("attention() could not normalize");
+      const data = new Float64Array(d);
+      for (let j = 0; j < k.length; j++) {
+        const p = weight[j] / sum;
+        for (let t = 0; t < d; t++) data[t] += p * v[j].data[t];
+      }
+      out.push(freshVec(data));
+    }
+    return out;
+  });
 }
