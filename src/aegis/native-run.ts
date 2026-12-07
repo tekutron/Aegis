@@ -1,5 +1,5 @@
 import { fileGrant } from "./files.ts";
-import { emitNative } from "./nemit.ts";
+import { emitNative } from "./selfhost.ts";
 
 type Spawn = {
   execFileSync: (cmd: string, args: string[], opts: { encoding: "utf8"; stdio?: "pipe" }) => string;

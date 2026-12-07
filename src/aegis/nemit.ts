@@ -40,9 +40,19 @@ const BUILTINS = new Set([
   "saveBundle",
   "loadBundle",
   "clock",
+  "slice",
+  "ord",
+  "intern",
+  "lookup",
+  "emit",
+  "flush",
+  "fail",
+  "replace",
+  "numlit",
+  "parsenum",
 ]);
 
-export function emitNative(source: string): string | null {
+export function emitNativeSeed(source: string): string | null {
   nativeWhy = "";
   const stmts = parse(source);
   const limits = freshLimits();
@@ -167,7 +177,7 @@ class Compiler {
         const k = this.walkExpr(stmt.expr, scope, fn);
         if (!k) return;
         if (fn.ret === "void") fn.ret = k;
-        else if (fn.ret !== k) this.fail();
+        else if (fn.ret !== k) this.fail(`return mismatch in ${fn.name}: ${fn.ret} vs ${k} at ${stmt.line}`);
         return;
       case "guard":
         this.walkExpr(stmt.expr, scope, fn);
@@ -184,7 +194,7 @@ class Compiler {
         return;
       case "for":
         if (!this.rangeOf(stmt.expr)) {
-          this.fail();
+          this.fail(`for is not range() at ${stmt.line}:${stmt.col}`);
           return;
         }
         this.walkExpr(stmt.expr, scope, fn);
@@ -217,11 +227,11 @@ class Compiler {
         return "str";
       case "ident": {
         if (this.fns.has(expr.name)) {
-          this.fail();
+          this.fail(`function ${expr.name} used as a value at ${expr.line}:${expr.col}`);
           return null;
         }
         const k = this.look(scope, expr.name);
-        if (!k) this.fail();
+        if (!k) this.fail(`unknown name ${expr.name} at ${expr.line}:${expr.col}`);
         return k;
       }
       case "unary":
@@ -300,6 +310,18 @@ class Compiler {
     if (name === "bind" || name === "saveBundle" || name === "loadBundle") {
       for (const arg of expr.args) this.walkExpr(arg, scope, fn);
       return "num";
+    }
+    if (name === "slice" || name === "replace") {
+      for (const arg of expr.args) this.walkExpr(arg, scope, fn);
+      return "str";
+    }
+    if (name === "ord" || name === "intern" || name === "emit" || name === "flush" || name === "fail" || name === "parsenum") {
+      for (const arg of expr.args) this.walkExpr(arg, scope, fn);
+      return "num";
+    }
+    if (name === "lookup" || name === "numlit") {
+      if (expr.args[0]) this.walkExpr(expr.args[0], scope, fn);
+      return "str";
     }
     const info = this.fns.get(name);
     if (!info) {
@@ -579,6 +601,16 @@ ${pad}}`;
     if (name === "saveBundle") return `aegis_pool_save(${this.emitExpr(expr.args[0], scope, fn)}, ${expr.line}, ${expr.col})`;
     if (name === "loadBundle") return `aegis_pool_load(${this.emitExpr(expr.args[0], scope, fn)}, ${expr.line}, ${expr.col})`;
     if (name === "clock") return `aegis_millis(${expr.line}, ${expr.col})`;
+    if (name === "slice") return `aegis_slice(${this.emitExpr(expr.args[0], scope, fn)}, ${this.emitNum(expr.args[1], scope, fn)}, ${this.emitNum(expr.args[2], scope, fn)}, ${expr.line}, ${expr.col})`;
+    if (name === "ord") return `aegis_ord(${this.emitExpr(expr.args[0], scope, fn)})`;
+    if (name === "intern") return `aegis_intern(${this.emitExpr(expr.args[0], scope, fn)})`;
+    if (name === "lookup") return `aegis_lookup(${this.emitNum(expr.args[0], scope, fn)}, ${expr.line}, ${expr.col})`;
+    if (name === "emit") return `aegis_emit(${this.emitExpr(expr.args[0], scope, fn)})`;
+    if (name === "flush") return `aegis_flush()`;
+    if (name === "fail") return `aegis_raise(${this.emitExpr(expr.args[0], scope, fn)}, ${this.emitNum(expr.args[1], scope, fn)}, ${this.emitNum(expr.args[2], scope, fn)})`;
+    if (name === "replace") return `aegis_replace(${this.emitExpr(expr.args[0], scope, fn)}, ${this.emitExpr(expr.args[1], scope, fn)}, ${this.emitExpr(expr.args[2], scope, fn)})`;
+    if (name === "numlit") return `aegis_numlit(${this.emitNum(expr.args[0], scope, fn)})`;
+    if (name === "parsenum") return `aegis_parsenum(${this.emitExpr(expr.args[0], scope, fn)})`;
     const info = this.fns.get(name);
     if (!info) return "0";
     const args = expr.args.map((arg) => this.emitExpr(arg, scope, fn)).join(", ");
@@ -652,6 +684,8 @@ ${pad}}`;
           if (expr.callee.name === "buf" || expr.callee.name === "grad") return "f32";
           if (expr.callee.name === "alloc" || expr.callee.name === "mark" || expr.callee.name === "rewind" || expr.callee.name === "clock") return "num";
           if (expr.callee.name === "bind" || expr.callee.name === "saveBundle" || expr.callee.name === "loadBundle") return "num";
+          if (expr.callee.name === "slice" || expr.callee.name === "replace" || expr.callee.name === "lookup" || expr.callee.name === "numlit") return "str";
+          if (expr.callee.name === "ord" || expr.callee.name === "intern" || expr.callee.name === "emit" || expr.callee.name === "flush" || expr.callee.name === "fail" || expr.callee.name === "parsenum") return "num";
           const info = this.fns.get(expr.callee.name);
           if (info && info.ret !== "void") return info.ret;
         }
@@ -1185,6 +1219,140 @@ static double aegis_pool_load(Astr path, int line, int col) {
   free(buf);
   if (matched != named) aegis_fail_at("checkpoint is missing a tensor", line, col);
   return 0;
+}
+static Astr aegis_slice(Astr s, double ia, double ib, int line, int col) {
+  int a = (int)ia, b = (int)ib;
+  if (a < 0 || b < a || b > s.n) aegis_fail_at("slice is out of range", line, col);
+  Astr o; o.n = b - a; o.owned = 1; o.d = (char *)aegis_alloc((size_t)o.n + 1, 1);
+  if (o.n) memcpy(o.d, s.d + a, (size_t)o.n);
+  o.d[o.n] = 0;
+  return o;
+}
+static double aegis_ord(Astr s) { if (s.n <= 0) return 0; return (unsigned char)s.d[0]; }
+#define AEGIS_STAB 262144
+static Astr aegis_stab_s[AEGIS_STAB];
+static int aegis_stab_n;
+static double aegis_intern(Astr s) {
+  for (int i = 0; i < aegis_stab_n; i++) {
+    if (aegis_stab_s[i].n == s.n && (s.n == 0 || memcmp(aegis_stab_s[i].d, s.d, (size_t)s.n) == 0)) return i;
+  }
+  if (aegis_stab_n >= AEGIS_STAB) aegis_fail_at("string table is full", 1, 1);
+  Astr o; o.n = s.n; o.owned = 1; o.d = (char *)aegis_alloc((size_t)s.n + 1, 1);
+  if (s.n) memcpy(o.d, s.d, (size_t)s.n);
+  o.d[o.n] = 0;
+  aegis_stab_s[aegis_stab_n] = o;
+  return aegis_stab_n++;
+}
+static Astr aegis_lookup(double id, int line, int col) {
+  int i = (int)id;
+  if (i < 0 || i >= aegis_stab_n) aegis_fail_at("string id out of range", line, col);
+  return aegis_stab_s[i];
+}
+static char *aegis_out_d;
+static size_t aegis_out_n, aegis_out_cap;
+static double aegis_emit(Astr s) {
+  if (aegis_out_n + (size_t)s.n > 8388608u) aegis_fail_at("compiler output is over the cap", 1, 1);
+  if (aegis_out_n + (size_t)s.n + 1 > aegis_out_cap) {
+    size_t cap = aegis_out_cap ? aegis_out_cap * 2 : 4096;
+    while (cap < aegis_out_n + (size_t)s.n + 1) cap *= 2;
+    char *nbuf = (char *)realloc(aegis_out_d, cap);
+    if (!nbuf) aegis_fail_at("out of memory", 1, 1);
+    aegis_out_d = nbuf;
+    aegis_out_cap = cap;
+  }
+  if (s.n) memcpy(aegis_out_d + aegis_out_n, s.d, (size_t)s.n);
+  aegis_out_n += (size_t)s.n;
+  return 0;
+}
+static double aegis_flush(void) {
+  if (aegis_out_n) fwrite(aegis_out_d, 1, aegis_out_n, stdout);
+  fflush(stdout);
+  return 0;
+}
+static double aegis_raise(Astr msg, double line, double col) {
+  char tmp[1200];
+  int n = msg.n;
+  if (n > 1100) n = 1100;
+  if (n > 0) memcpy(tmp, msg.d, (size_t)n);
+  tmp[n] = 0;
+  aegis_fail_at(tmp, (int)line, (int)col);
+  return 0;
+}
+static Astr aegis_replace(Astr s, Astr a, Astr b) {
+  if (a.n <= 0) return s;
+  size_t cap = (size_t)s.n + 64, used = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) aegis_fail_at("out of memory", 1, 1);
+  for (int i = 0; i < s.n; ) {
+    int match = i + a.n <= s.n && memcmp(s.d + i, a.d, (size_t)a.n) == 0;
+    size_t take = match ? (size_t)b.n : 1;
+    const char *from = match ? b.d : s.d + i;
+    if (used + take + 1 > cap) {
+      while (used + take + 1 > cap) cap *= 2;
+      char *nbuf = (char *)realloc(buf, cap);
+      if (!nbuf) aegis_fail_at("out of memory", 1, 1);
+      buf = nbuf;
+    }
+    if (take) memcpy(buf + used, from, take);
+    used += take;
+    i += match ? a.n : 1;
+  }
+  Astr o; o.n = (int)used; o.owned = 1; o.d = (char *)aegis_alloc(used + 1, 1);
+  if (used) memcpy(o.d, buf, used);
+  o.d[o.n] = 0;
+  free(buf);
+  return o;
+}
+static double aegis_parsenum(Astr s) {
+  char tmp[256];
+  int n = s.n;
+  if (n > 250) n = 250;
+  if (n > 0) memcpy(tmp, s.d, (size_t)n);
+  tmp[n] = 0;
+  return strtod(tmp, 0);
+}
+static Astr aegis_lit_owned(const char *s, int n);
+static Astr aegis_numlit(double v) {
+  char tmp[64];
+  snprintf(tmp, sizeof tmp, "%.16g", v);
+  char *e = strchr(tmp, 'e');
+  if (e) {
+    int exp = atoi(e + 1);
+    if (exp >= -6 && exp < 21) {
+      int prec = exp < 0 ? -exp : 0;
+      const char *m = tmp;
+      int md = 0;
+      for (const char *p = tmp; p < e; p++) if (*p >= '0' && *p <= '9') md++;
+      if (md > 1 && exp < 0) prec += md - 1;
+      if (prec > 20) prec = 20;
+      snprintf(tmp, sizeof tmp, "%.*f", prec, v);
+      int n = (int)strlen(tmp);
+      while (n > 0 && tmp[n - 1] == '0') tmp[--n] = 0;
+      if (n > 0 && tmp[n - 1] == '.') tmp[--n] = 0;
+    } else {
+      char out[64];
+      int j = 0;
+      for (int i = 0; tmp[i] && j < 60; ) {
+        out[j++] = tmp[i];
+        if (tmp[i] == 'e' && (tmp[i + 1] == '+' || tmp[i + 1] == '-')) {
+          out[j++] = tmp[++i];
+          i++;
+          while (tmp[i] == '0' && tmp[i + 1]) i++;
+          continue;
+        }
+        i++;
+      }
+      out[j] = 0;
+      snprintf(tmp, sizeof tmp, "%s", out);
+    }
+  }
+  return aegis_lit_owned(tmp, (int)strlen(tmp));
+}
+static Astr aegis_lit_owned(const char *s, int n) {
+  Astr a; a.n = n; a.owned = 1; a.d = (char *)aegis_alloc((size_t)n + 1, 1);
+  if (n) memcpy(a.d, s, (size_t)n);
+  a.d[a.n] = 0;
+  return a;
 }
 `;
 }

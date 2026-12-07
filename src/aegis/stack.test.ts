@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { BENCH_SOURCE, GRAD_SOURCE, LOAD_SOURCE, STACK_SOURCE } from "./autograd.ts";
 import { decodeBundle } from "./checkpoint.ts";
 import { TRAIN_SOURCE } from "./llm.ts";
-import { emitNative, nativeLoweringError } from "./nemit.ts";
+import { emitNative, selfhostError } from "./selfhost.ts";
 import { runAegis } from "./vm.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -16,7 +16,7 @@ const alice = readFileSync(join(here, "corpus/alice.txt"), "utf8");
 
 function compile(source: string, flags: string[]): string {
   const code = emitNative(source);
-  assert.ok(code, nativeLoweringError() || "no native lowering");
+  assert.ok(code, selfhostError() || "no native lowering");
   const dir = mkdtempSync(join(tmpdir(), "aegis-stack-"));
   const file = join(dir, "prog.c");
   const bin = join(dir, "prog");

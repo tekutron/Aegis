@@ -1,0 +1,2274 @@
+permit files
+permit steps 100000000
+permit output 100000
+permit range 10000000
+permit depth 2000
+
+let src = ""
+let chunk = ""
+let bad = 0
+let limSteps = 8000000
+let limLines = 400
+let limDepth = 200
+let limRange = 100000
+let limFiles = 0
+let limClock = 0
+let seenPermit = 0
+let pSeenN = 0
+let pSeen = ints(32)
+
+let CAP = 200000
+let tk = ints(200000)
+let ta = ints(200000)
+let tline = ints(200000)
+let tcol = ints(200000)
+let ntok = 0
+let pi = 1
+
+let nk = ints(200000)
+let na = ints(200000)
+let nb = ints(200000)
+let nc = ints(200000)
+let nd = ints(200000)
+let nxt = ints(200000)
+let nline = ints(200000)
+let ncol = ints(200000)
+let ncount = 0
+
+let nums = zeros([200000], "f64")
+let numInt = ints(200000)
+let nnum = 0
+
+let flatN = 0
+let paramName = ints(80000)
+let fnN = 0
+let fnName = ints(4000)
+let fnBody = ints(4000)
+let fnPn = ints(4000)
+let fnP0 = ints(4000)
+let fnLine = ints(4000)
+let fnCol = ints(4000)
+let fnRet = ints(4000)
+let fpK = ints(128000)
+
+let gN = 0
+let gName = ints(8000)
+let gKind = ints(8000)
+let topHead = 0
+
+let scN = 0
+let scName = ints(8000)
+let scKind = ints(8000)
+let lhN = 0
+let lhName = ints(4000)
+let lhCanon = ints(4000)
+let prN = 0
+let prStr = ints(8000)
+let syN = 0
+let syKey = ints(8000)
+let syVal = ints(8000)
+let partS = ints(16)
+let partN = 0
+let listHead = 0
+let listTail = 0
+let pStart = 0
+let pCount = 0
+let fnDepth = 0
+let curFn = 0
+let loopDepth = 0
+
+let KNUM = 0
+let KBOOL = 1
+let KSTR = 2
+let KF64 = 3
+let KF32 = 4
+let KI32 = 5
+let KVOID = 6
+
+fn istr(n) {
+  if n == 0 { return "0" }
+  let v = n
+  let neg = 0
+  if v < 0 {
+    neg = 1
+    v = 0 - v
+  }
+  let s = ""
+  while v > 0 {
+    let d = v % 10
+    s = chr(48 + d) + s
+    v = (v - d) / 10
+  }
+  if neg == 1 { s = "-" + s }
+  return s
+}
+
+fn idiv(a, b) {
+  let r = a % b
+  return (a - r) / b
+}
+
+fn oct3(c) {
+  let d0 = c % 8
+  let d1 = idiv(c, 8) % 8
+  let d2 = idiv(c, 64) % 8
+  return chr(48 + d2) + chr(48 + d1) + chr(48 + d0)
+}
+
+fn cString(s) {
+  let o = "\""
+  let i = 0
+  let n = len(s)
+  while i < n {
+    let c = ord(slice(s, i, i + 1))
+    if c == 92 { o = o + "\\\\" }
+    if c == 34 { o = o + "\\\"" }
+    if c == 10 { o = o + "\\n" }
+    if c == 13 { o = o + "\\r" }
+    if c == 9 { o = o + "\\t" }
+    if c >= 32 {
+      if c < 127 {
+        if c != 63 {
+          if c != 92 {
+            if c != 34 {
+              if c != 10 {
+                if c != 13 {
+                  if c != 9 { o = o + slice(s, i, i + 1) }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if c < 32 {
+      if c != 10 {
+        if c != 13 {
+          if c != 9 { o = o + "\\" + oct3(c) }
+        }
+      }
+    }
+    if c >= 127 { o = o + "\\" + oct3(c) }
+    if c == 63 { o = o + "\\" + oct3(c) }
+    i = i + 1
+  }
+  return o + "\""
+}
+
+fn isIntVal(v) {
+  if v < 0 { return 0 }
+  if v > 9007199254740991 { return 0 }
+  if v % 1 == 0 { return 1 }
+  return 0
+}
+
+fn litNum(v) {
+  if isIntVal(v) == 1 { return istr(v) + ".0" }
+  return numlit(v)
+}
+
+fn pads(n) {
+  let s = ""
+  let i = 0
+  while i < n {
+    s = s + "  "
+    i = i + 1
+  }
+  return s
+}
+
+fn die(msg, line, col) {
+  bad = 1
+  fail(msg, line, col)
+}
+
+fn newNode(k, a, b, c, d, line, col) {
+  ncount = ncount + 1
+  if ncount >= CAP { die("program is too large", line, col) }
+  nk[ncount] = k
+  na[ncount] = a
+  nb[ncount] = b
+  nc[ncount] = c
+  nd[ncount] = d
+  nxt[ncount] = 0
+  nline[ncount] = line
+  ncol[ncount] = col
+  return ncount
+}
+
+fn pushList(node) {
+  if listHead == 0 { listHead = node }
+  if listTail != 0 { nxt[listTail] = node }
+  listTail = node
+}
+
+fn keyword(s) {
+  if s == "let" { return 4 }
+  if s == "fn" { return 5 }
+  if s == "if" { return 6 }
+  if s == "else" { return 7 }
+  if s == "while" { return 8 }
+  if s == "for" { return 9 }
+  if s == "in" { return 10 }
+  if s == "return" { return 11 }
+  if s == "guard" { return 12 }
+  if s == "say" { return 13 }
+  if s == "permit" { return 14 }
+  if s == "true" { return 15 }
+  if s == "false" { return 16 }
+  if s == "and" { return 17 }
+  if s == "or" { return 18 }
+  if s == "not" { return 19 }
+  if s == "seal" { return 0 }
+  if s == "vec" { return 0 }
+  if s == "null" { return 0 }
+  if s == "is" { return 0 }
+  return 1
+}
+
+fn addTok(k, a, line, col) {
+  ntok = ntok + 1
+  if ntok >= CAP { die("program is too large", line, col) }
+  tk[ntok] = k
+  ta[ntok] = a
+  tline[ntok] = line
+  tcol[ntok] = col
+}
+
+fn isIdent(c) {
+  if c >= 65 and c <= 90 { return 1 }
+  if c >= 97 and c <= 122 { return 1 }
+  if c >= 48 and c <= 57 { return 1 }
+  if c == 95 { return 1 }
+  return 0
+}
+
+fn lexOf() {
+  let n = len(src)
+  let i = 0
+  let line = 1
+  let col = 1
+  let depth = 0
+  while i < n {
+    let c = ord(slice(src, i, i + 1))
+    if c == 32 or c == 9 or c == 13 {
+      i = i + 1
+      col = col + 1
+    } else {
+      if c == 10 {
+        if depth == 0 { addTok(40, 0, line, col) }
+        i = i + 1
+        line = line + 1
+        col = 1
+      } else {
+        if c == 35 or c == 47 and i + 1 < n and ord(slice(src, i + 1, i + 2)) == 47 {
+          if c == 47 {
+            i = i + 2
+            col = col + 2
+          } else {
+            i = i + 1
+            col = col + 1
+          }
+          let run = 1
+          while run == 1 {
+            if i >= n { run = 0 }
+            if run == 1 {
+              if ord(slice(src, i, i + 1)) == 10 { run = 0 }
+              if run == 1 {
+                i = i + 1
+                col = col + 1
+              }
+            }
+          }
+        } else {
+          if c == 34 {
+            let sl = line
+            let sc = col
+            i = i + 1
+            col = col + 1
+            let val = ""
+            let closed = 0
+            let run2 = 1
+            while run2 == 1 {
+              if i >= n { run2 = 0 }
+              if run2 == 1 {
+                let d = ord(slice(src, i, i + 1))
+                if d == 10 { run2 = 0 }
+                if d == 34 {
+                  i = i + 1
+                  col = col + 1
+                  closed = 1
+                  run2 = 0
+                }
+                if run2 == 1 {
+                  if d == 92 {
+                    i = i + 1
+                    col = col + 1
+                    if i >= n { die("unterminated string", sl, sc) }
+                    let e = ord(slice(src, i, i + 1))
+                    if e == 110 { val = val + chr(10) }
+                    if e == 116 { val = val + chr(9) }
+                    if e == 92 { val = val + chr(92) }
+                    if e == 34 { val = val + chr(34) }
+                    if e != 110 and e != 116 and e != 92 and e != 34 { die("unknown escape", line, col) }
+                    i = i + 1
+                    col = col + 1
+                  } else {
+                    val = val + slice(src, i, i + 1)
+                    i = i + 1
+                    col = col + 1
+                  }
+                }
+              }
+            }
+            if closed == 0 { die("unterminated string", sl, sc) }
+            addTok(3, intern(val), sl, sc)
+          } else {
+            if c >= 48 and c <= 57 {
+              let sl2 = line
+              let sc2 = col
+              let start = i
+              let run3 = 1
+              while run3 == 1 {
+                if i >= n { run3 = 0 }
+                if run3 == 1 {
+                  let d2 = ord(slice(src, i, i + 1))
+                  if d2 >= 48 and d2 <= 57 {
+                    i = i + 1
+                    col = col + 1
+                  } else {
+                    run3 = 0
+                  }
+                }
+              }
+              if i < n and ord(slice(src, i, i + 1)) == 46 and i + 1 < n {
+                let nx = ord(slice(src, i + 1, i + 2))
+                if nx >= 48 and nx <= 57 {
+                  i = i + 1
+                  col = col + 1
+                  let run4 = 1
+                  while run4 == 1 {
+                    if i >= n { run4 = 0 }
+                    if run4 == 1 {
+                      let d3 = ord(slice(src, i, i + 1))
+                      if d3 >= 48 and d3 <= 57 {
+                        i = i + 1
+                        col = col + 1
+                      } else {
+                        run4 = 0
+                      }
+                    }
+                  }
+                }
+              }
+              nnum = nnum + 1
+              nums[nnum] = parsenum(slice(src, start, i))
+              addTok(2, nnum, sl2, sc2)
+            } else {
+              if isIdent(c) == 1 {
+                let sl3 = line
+                let sc3 = col
+                let start3 = i
+                let run5 = 1
+                while run5 == 1 {
+                  if i >= n { run5 = 0 }
+                  if run5 == 1 {
+                    if isIdent(ord(slice(src, i, i + 1))) == 1 {
+                      i = i + 1
+                      col = col + 1
+                    } else {
+                      run5 = 0
+                    }
+                  }
+                }
+                let word = slice(src, start3, i)
+                let kk = keyword(word)
+                if kk == 0 { die("this program has no native lowering", sl3, sc3) }
+                addTok(kk, intern(word), sl3, sc3)
+              } else {
+                let two = 0
+                if i + 1 < n { two = ord(slice(src, i + 1, i + 2)) }
+                if c == 61 and two == 61 {
+                  addTok(29, 0, line, col)
+                  i = i + 2
+                  col = col + 2
+                } else {
+                  if c == 33 and two == 61 {
+                    addTok(30, 0, line, col)
+                    i = i + 2
+                    col = col + 2
+                  } else {
+                    if c == 60 and two == 61 {
+                      addTok(32, 0, line, col)
+                      i = i + 2
+                      col = col + 2
+                    } else {
+                      if c == 62 and two == 61 {
+                        addTok(34, 0, line, col)
+                        i = i + 2
+                        col = col + 2
+                      } else {
+                        let single = 0
+                        if c == 40 { single = 20 }
+                        if c == 41 { single = 21 }
+                        if c == 123 { single = 22 }
+                        if c == 125 { single = 23 }
+                        if c == 91 { single = 24 }
+                        if c == 93 { single = 25 }
+                        if c == 44 { single = 26 }
+                        if c == 58 { single = 27 }
+                        if c == 61 { single = 28 }
+                        if c == 60 { single = 31 }
+                        if c == 62 { single = 33 }
+                        if c == 43 { single = 35 }
+                        if c == 45 { single = 36 }
+                        if c == 42 { single = 37 }
+                        if c == 47 { single = 38 }
+                        if c == 37 { single = 39 }
+                        if c == 59 { single = 42 }
+                        if single == 0 { die("unexpected character", line, col) }
+                        if c == 40 or c == 91 { depth = depth + 1 }
+                        if c == 41 or c == 93 { if depth > 0 { depth = depth - 1 } }
+                        addTok(single, 0, line, col)
+                        i = i + 1
+                        col = col + 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  addTok(41, 0, line, col)
+}
+
+fn cur() { return tk[pi] }
+fn curi() { return pi }
+fn adv() {
+  let i = pi
+  if tk[pi] != 41 { pi = pi + 1 }
+  return i
+}
+fn skipnl() {
+  while cur() == 40 { adv() }
+  while cur() == 42 { adv() }
+}
+fn endstmt() {
+  if cur() == 40 {
+    while cur() == 40 { adv() }
+    return
+  }
+  if cur() == 42 {
+    while cur() == 42 { adv() }
+    return
+  }
+  if cur() == 23 { return }
+  if cur() == 41 { return }
+  die("expected a new line after the statement", tline[pi], tcol[pi])
+}
+fn looks(k) {
+  let j = pi
+  while tk[j] == 40 { j = j + 1 }
+  while tk[j] == 42 { j = j + 1 }
+  if tk[j] == k { return 1 }
+  return 0
+}
+
+fn parseBlock() {
+  if cur() != 22 { die("expected '{'", tline[pi], tcol[pi]) }
+  adv()
+  let oh = listHead
+  let ot = listTail
+  listHead = 0
+  listTail = 0
+  while cur() != 23 {
+    if cur() == 41 { die("expected '}'", tline[pi], tcol[pi]) }
+    skipnl()
+    if cur() == 23 { cur() }
+    if cur() != 23 {
+      let st = parseStmt()
+      pushList(st)
+      endstmt()
+    }
+  }
+  adv()
+  let body = listHead
+  listHead = oh
+  listTail = ot
+  return body
+}
+
+fn parseParams() {
+  if cur() != 20 { die("expected '('", tline[pi], tcol[pi]) }
+  adv()
+  let start = flatN
+  let count = 0
+  if cur() != 21 {
+    if cur() != 1 { die("expected a parameter name", tline[pi], tcol[pi]) }
+    flatN = flatN + 1
+    paramName[flatN] = ta[pi]
+    count = count + 1
+    adv()
+    while cur() == 26 {
+      adv()
+      if cur() == 21 { cur() }
+      if cur() != 21 {
+        if cur() != 1 { die("expected a parameter name", tline[pi], tcol[pi]) }
+        flatN = flatN + 1
+        paramName[flatN] = ta[pi]
+        count = count + 1
+        adv()
+      }
+    }
+  }
+  if cur() != 21 { die("expected ')'", tline[pi], tcol[pi]) }
+  adv()
+  pStart = start
+  pCount = count
+  return start
+}
+
+fn parsePrimary() {
+  let k = cur()
+  let i = pi
+  if k == 2 {
+    adv()
+    return newNode(1, ta[i], 0, 0, 0, tline[i], tcol[i])
+  }
+  if k == 3 {
+    adv()
+    return newNode(2, ta[i], 0, 0, 0, tline[i], tcol[i])
+  }
+  if k == 15 {
+    adv()
+    return newNode(3, 1, 0, 0, 0, tline[i], tcol[i])
+  }
+  if k == 16 {
+    adv()
+    return newNode(3, 0, 0, 0, 0, tline[i], tcol[i])
+  }
+  if k == 1 {
+    adv()
+    return newNode(4, ta[i], 0, 0, 0, tline[i], tcol[i])
+  }
+  if k == 20 {
+    adv()
+    let e = parseExpr()
+    if cur() != 21 { die("expected ')'", tline[pi], tcol[pi]) }
+    adv()
+    return e
+  }
+  if k == 24 {
+    let line = tline[i]
+    let col = tcol[i]
+    adv()
+    let oh = listHead
+    let ot = listTail
+    listHead = 0
+    listTail = 0
+    if cur() != 25 {
+      pushList(parseExpr())
+      while cur() == 26 {
+        adv()
+        if cur() != 25 { pushList(parseExpr()) }
+      }
+    }
+    if cur() != 25 { die("expected ']'", tline[pi], tcol[pi]) }
+    adv()
+    let items = listHead
+    let cnt = 0
+    let p = items
+    while p != 0 {
+      cnt = cnt + 1
+      p = nxt[p]
+    }
+    listHead = oh
+    listTail = ot
+    return newNode(9, items, cnt, 0, 0, line, col)
+  }
+  if k == 5 { die("this program has no native lowering", tline[i], tcol[i]) }
+  die("expected an expression", tline[i], tcol[i])
+  return 0
+}
+
+fn parsePost() {
+  let e = parsePrimary()
+  while cur() == 20 {
+    let line = nline[e]
+    let col = ncol[e]
+    adv()
+    let oh = listHead
+    let ot = listTail
+    listHead = 0
+    listTail = 0
+    if cur() != 21 {
+      pushList(parseExpr())
+      while cur() == 26 {
+        adv()
+        if cur() != 21 { pushList(parseExpr()) }
+      }
+    }
+    if cur() != 21 { die("expected ')'", tline[pi], tcol[pi]) }
+    adv()
+    let args = listHead
+    let cnt = 0
+    let p = args
+    while p != 0 {
+      cnt = cnt + 1
+      p = nxt[p]
+    }
+    listHead = oh
+    listTail = ot
+    e = newNode(7, e, args, cnt, 0, line, col)
+  }
+  while cur() == 24 {
+    let line2 = nline[e]
+    let col2 = ncol[e]
+    adv()
+    let ix = parseExpr()
+    if cur() != 25 { die("expected ']'", tline[pi], tcol[pi]) }
+    adv()
+    e = newNode(8, e, ix, 0, 0, line2, col2)
+  }
+  if cur() == 46 { die("this program has no native lowering", tline[pi], tcol[pi]) }
+  return e
+}
+
+fn parseUnary() {
+  if cur() == 36 {
+    let i = adv()
+    let e = parseUnary()
+    return newNode(5, 36, e, 0, 0, tline[i], tcol[i])
+  }
+  return parsePost()
+}
+
+fn parseMul() {
+  let left = parseUnary()
+  while cur() == 37 {
+    let i = adv()
+    left = newNode(6, 37, left, parseUnary(), 0, tline[i], tcol[i])
+  }
+  while cur() == 38 {
+    let i2 = adv()
+    left = newNode(6, 38, left, parseUnary(), 0, tline[i2], tcol[i2])
+  }
+  while cur() == 39 {
+    let i3 = adv()
+    left = newNode(6, 39, left, parseUnary(), 0, tline[i3], tcol[i3])
+  }
+  let go = 1
+  while go == 1 {
+    let k = cur()
+    if k == 37 {
+      let i = adv()
+      left = newNode(6, 37, left, parseUnary(), 0, tline[i], tcol[i])
+    } else {
+      if k == 38 {
+        let i2 = adv()
+        left = newNode(6, 38, left, parseUnary(), 0, tline[i2], tcol[i2])
+      } else {
+        if k == 39 {
+          let i3 = adv()
+          left = newNode(6, 39, left, parseUnary(), 0, tline[i3], tcol[i3])
+        } else {
+          go = 0
+        }
+      }
+    }
+  }
+  return left
+}
+
+fn parseAdd() {
+  let left = parseMul()
+  let go = 1
+  while go == 1 {
+    let k = cur()
+    if k == 35 {
+      let i = adv()
+      left = newNode(6, 35, left, parseMul(), 0, tline[i], tcol[i])
+    } else {
+      if k == 36 {
+        let i2 = adv()
+        left = newNode(6, 36, left, parseMul(), 0, tline[i2], tcol[i2])
+      } else {
+        go = 0
+      }
+    }
+  }
+  return left
+}
+
+fn parseCmp() {
+  let left = parseAdd()
+  let k = cur()
+  if k == 29 {
+    let i = adv()
+    return newNode(6, 29, left, parseAdd(), 0, tline[i], tcol[i])
+  }
+  if k == 30 {
+    let i2 = adv()
+    return newNode(6, 30, left, parseAdd(), 0, tline[i2], tcol[i2])
+  }
+  if k == 31 {
+    let i3 = adv()
+    return newNode(6, 31, left, parseAdd(), 0, tline[i3], tcol[i3])
+  }
+  if k == 32 {
+    let i4 = adv()
+    return newNode(6, 32, left, parseAdd(), 0, tline[i4], tcol[i4])
+  }
+  if k == 33 {
+    let i5 = adv()
+    return newNode(6, 33, left, parseAdd(), 0, tline[i5], tcol[i5])
+  }
+  if k == 34 {
+    let i6 = adv()
+    return newNode(6, 34, left, parseAdd(), 0, tline[i6], tcol[i6])
+  }
+  return left
+}
+
+fn parseNot() {
+  if cur() == 19 {
+    let i = adv()
+    let e = parseNot()
+    return newNode(5, 19, e, 0, 0, tline[i], tcol[i])
+  }
+  return parseCmp()
+}
+
+fn parseAnd() {
+  let left = parseNot()
+  while cur() == 17 {
+    let i = adv()
+    let right = parseNot()
+    left = newNode(6, 17, left, right, 0, tline[i], tcol[i])
+  }
+  return left
+}
+
+fn parseExpr() {
+  let left = parseAnd()
+  while cur() == 18 {
+    let i = adv()
+    let right = parseAnd()
+    left = newNode(6, 18, left, right, 0, tline[i], tcol[i])
+  }
+  return left
+}
+
+fn fnDepthNow() {
+  return fnDepth
+}
+
+fn parseStmt() {
+  let k = cur()
+  if k == 4 {
+    let i = adv()
+    if cur() != 1 { die("expected a name after let", tline[pi], tcol[pi]) }
+    let name = ta[pi]
+    adv()
+    if cur() != 28 { die("expected '='", tline[pi], tcol[pi]) }
+    adv()
+    let e = parseExpr()
+    return newNode(20, name, e, 0, 0, tline[i], tcol[i])
+  }
+  if k == 5 {
+    if tk[pi + 1] == 1 {
+      let i2 = adv()
+      let name2 = ta[pi]
+      adv()
+      parseParams()
+      let p0 = pStart
+      let pc = pCount
+      fnDepth = fnDepth + 1
+      let body = parseBlock()
+      fnDepth = fnDepth - 1
+      fnN = fnN + 1
+      fnName[fnN] = name2
+      fnBody[fnN] = body
+      fnPn[fnN] = pc
+      fnP0[fnN] = p0
+      fnLine[fnN] = tline[i2]
+      fnCol[fnN] = tcol[i2]
+      fnRet[fnN] = KVOID
+      let q = 0
+      while q < pc {
+        fpK[fnN * 32 + q] = KNUM
+        q = q + 1
+      }
+      return newNode(30, fnN, body, pc, p0, tline[i2], tcol[i2])
+    }
+  }
+  if k == 6 {
+    let i3 = adv()
+    let cond = parseExpr()
+    let th = parseBlock()
+    let el = 0
+    let has = 0
+    if looks(7) == 1 {
+      skipnl()
+      adv()
+      skipnl()
+      if cur() == 6 {
+        el = parseStmt()
+        has = 2
+      } else {
+        el = parseBlock()
+        has = 1
+      }
+    }
+    return newNode(27, cond, th, el, has, tline[i3], tcol[i3])
+  }
+  if k == 8 {
+    let i4 = adv()
+    let cond2 = parseExpr()
+    let body2 = parseBlock()
+    return newNode(28, cond2, body2, 0, 0, tline[i4], tcol[i4])
+  }
+  if k == 9 {
+    let i5 = adv()
+    if cur() != 1 { die("expected a name after for", tline[pi], tcol[pi]) }
+    let nm = ta[pi]
+    adv()
+    if cur() != 10 { die("expected 'in'", tline[pi], tcol[pi]) }
+    adv()
+    let ex = parseExpr()
+    let body3 = parseBlock()
+    return newNode(29, nm, ex, body3, 0, tline[i5], tcol[i5])
+  }
+  if k == 11 {
+    let i6 = adv()
+    if fnDepth == 0 { die("'return' is only allowed inside a function", tline[i6], tcol[i6]) }
+    if cur() == 40 { return newNode(25, 0, 0, 0, 0, tline[i6], tcol[i6]) }
+    if cur() == 42 { return newNode(25, 0, 0, 0, 0, tline[i6], tcol[i6]) }
+    if cur() == 23 { return newNode(25, 0, 0, 0, 0, tline[i6], tcol[i6]) }
+    if cur() == 41 { return newNode(25, 0, 0, 0, 0, tline[i6], tcol[i6]) }
+    return newNode(25, parseExpr(), 1, 0, 0, tline[i6], tcol[i6])
+  }
+  if k == 12 {
+    let i7 = adv()
+    if fnDepth == 0 { die("'guard' is only allowed inside a function", tline[i7], tcol[i7]) }
+    let ge = parseExpr()
+    let msg = 0
+    let hasm = 0
+    if cur() == 27 {
+      adv()
+      let me = parseExpr()
+      if nk[me] != 2 { die("guard failed", nline[me], ncol[me]) }
+      msg = na[me]
+      hasm = 1
+    }
+    return newNode(26, ge, msg, hasm, 0, tline[i7], tcol[i7])
+  }
+  if k == 14 {
+    let i8 = adv()
+    if fnDepth != 0 { die("'permit' is only allowed at the top level", tline[i8], tcol[i8]) }
+    if cur() != 1 { die("expected an effect name after permit", tline[pi], tcol[pi]) }
+    let pname = lookup(ta[pi])
+    let pline = tline[pi]
+    let pcol = tcol[pi]
+    adv()
+    let amount = 0
+    let hasa = 0
+    if pname == "steps" { hasa = 1 }
+    if pname == "output" { hasa = 1 }
+    if pname == "depth" { hasa = 1 }
+    if pname == "range" { hasa = 1 }
+    if pname == "dim" { hasa = 1 }
+    if pname == "merges" { hasa = 1 }
+    if hasa == 1 {
+      if cur() != 2 { die("expected a positive integer after permit " + pname, tline[pi], tcol[pi]) }
+      amount = nums[ta[pi]]
+      if isIntVal(amount) == 0 { die("permit " + pname + " expects a positive integer", tline[pi], tcol[pi]) }
+      if amount < 1 { die("permit " + pname + " expects a positive integer", tline[pi], tcol[pi]) }
+      let ceiling = 0
+      if pname == "steps" { ceiling = 100000000 }
+      if pname == "output" { ceiling = 100000 }
+      if pname == "depth" { ceiling = 2000 }
+      if pname == "range" { ceiling = 10000000 }
+      if pname == "dim" { ceiling = 4096 }
+      if pname == "merges" { ceiling = 16384 }
+      if amount > ceiling { die("permit " + pname + " cannot exceed " + istr(ceiling), tline[pi], tcol[pi]) }
+      adv()
+    } else {
+      if pname != "clock" {
+        if pname != "entropy" {
+          if pname != "files" {
+            if pname != "foreign" {
+              die("unknown permit '" + pname + "'", pline, pcol)
+            }
+          }
+        }
+      }
+    }
+    return newNode(31, intern(pname), hasa, amount, 0, tline[i8], tcol[i8])
+  }
+  if k == 13 {
+    let i9 = adv()
+    return newNode(24, parseExpr(), 0, 0, 0, tline[i9], tcol[i9])
+  }
+  if k == 22 {
+    let i10 = pi
+    let body = parseBlock()
+    return newNode(23, body, 2, 0, 0, tline[i10], tcol[i10])
+  }
+  if k == 7 { die("'else' without a matching 'if'", tline[pi], tcol[pi]) }
+  let e = parseExpr()
+  if cur() == 28 {
+    adv()
+    let val = parseExpr()
+    if nk[e] == 4 { return newNode(21, na[e], val, 0, 0, nline[e], ncol[e]) }
+    if nk[e] == 8 { return newNode(22, na[e], nb[e], val, 0, nline[e], ncol[e]) }
+    die("can't assign to that", nline[e], ncol[e])
+  }
+  return newNode(23, e, 0, 0, 0, nline[e], ncol[e])
+}
+
+fn parseAll() {
+  listHead = 0
+  listTail = 0
+  while cur() != 41 {
+    skipnl()
+    if cur() != 41 {
+      pushList(parseStmt())
+      endstmt()
+    }
+  }
+  topHead = listHead
+}
+
+fn gfind(name) {
+  let i = 1
+  while i <= gN {
+    if gName[i] == name { return i }
+    i = i + 1
+  }
+  return 0
+}
+
+fn sfind(name) {
+  let i = scN
+  while i > 0 {
+    if scName[i] == name { return i }
+    i = i - 1
+  }
+  return 0
+}
+
+fn ffind(name) {
+  let i = 1
+  while i <= fnN {
+    if fnName[i] == name { return i }
+    i = i + 1
+  }
+  return 0
+}
+
+fn bindSc(name, kind) {
+  let at = sfind(name)
+  if at != 0 {
+    if scKind[at] != kind { die("this program has no native lowering", 1, 1) }
+    return
+  }
+  scN = scN + 1
+  scName[scN] = name
+  scKind[scN] = kind
+}
+
+fn bindG(name, kind) {
+  let at = gfind(name)
+  if at != 0 {
+    if gKind[at] != kind { die("this program has no native lowering", 1, 1) }
+    return
+  }
+  gN = gN + 1
+  gName[gN] = name
+  gKind[gN] = kind
+}
+
+fn lookKind(name) {
+  let s = sfind(name)
+  if s != 0 { return scKind[s] }
+  let g = gfind(name)
+  if g != 0 { return gKind[g] }
+  return 0 - 1
+}
+
+fn walkExpr(e) {
+  if e == 0 { return KNUM }
+  let k = nk[e]
+  if k == 1 { return KNUM }
+  if k == 2 { return KSTR }
+  if k == 3 { return KBOOL }
+  if k == 4 {
+    if ffind(na[e]) != 0 { die("fnval " + lookup(na[e]), nline[e], ncol[e]) }
+    let lk = lookKind(na[e])
+    if lk < 0 { die("unknown " + lookup(na[e]), nline[e], ncol[e]) }
+    return lk
+  }
+  if k == 5 {
+    walkExpr(nb[e])
+    if na[e] == 19 { return KBOOL }
+    return KNUM
+  }
+  if k == 6 {
+    let l = walkExpr(nb[e])
+    let r = walkExpr(nc[e])
+    let op = na[e]
+    if op == 17 { return KBOOL }
+    if op == 18 { return KBOOL }
+    if op == 29 { return KBOOL }
+    if op == 30 { return KBOOL }
+    if op == 31 { return KBOOL }
+    if op == 32 { return KBOOL }
+    if op == 33 { return KBOOL }
+    if op == 34 { return KBOOL }
+    if op == 35 {
+      if l == KSTR { return KSTR }
+      if r == KSTR { return KSTR }
+    }
+    return KNUM
+  }
+  if k == 8 {
+    let t = walkExpr(na[e])
+    walkExpr(nb[e])
+    if t == KSTR { return KSTR }
+    if t == KBOOL { die("this program has no native lowering", nline[e], ncol[e]) }
+    return KNUM
+  }
+  if k == 9 { die("list", nline[e], ncol[e]) }
+  if k == 7 { return walkCall(e) }
+  die("expr " + istr(k), nline[e], ncol[e])
+  return KNUM
+}
+
+fn argN(e, n) {
+  let p = nb[e]
+  let i = 0
+  while i < n {
+    if p == 0 { return 0 }
+    p = nxt[p]
+    i = i + 1
+  }
+  return p
+}
+
+fn walkArgs(e) {
+  let p = nb[e]
+  while p != 0 {
+    walkExpr(p)
+    p = nxt[p]
+  }
+}
+
+fn walkCall(e) {
+  if nk[na[e]] != 4 { die("callee", nline[e], ncol[e]) }
+  let name = lookup(na[na[e]])
+  if name == "len" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "range" {
+    walkArgs(e)
+    return KNUM
+  }
+  if name == "zeros" {
+    let dt = argN(e, 1)
+    if dt == 0 { return KF64 }
+    if nk[dt] == 2 {
+      if lookup(na[dt]) == "f32" { return KF32 }
+      if lookup(na[dt]) == "f64" { return KF64 }
+    }
+    die("zeros", nline[e], ncol[e])
+  }
+  if name == "ints" {
+    walkExpr(nb[e])
+    return KI32
+  }
+  if name == "bytes" {
+    walkExpr(nb[e])
+    return KI32
+  }
+  if name == "readFile" {
+    walkExpr(nb[e])
+    return KSTR
+  }
+  if name == "chr" {
+    walkExpr(nb[e])
+    return KSTR
+  }
+  if name == "slice" {
+    walkArgs(e)
+    return KSTR
+  }
+  if name == "replace" {
+    walkArgs(e)
+    return KSTR
+  }
+  if name == "lookup" {
+    walkExpr(nb[e])
+    return KSTR
+  }
+  if name == "numlit" {
+    walkExpr(nb[e])
+    return KSTR
+  }
+  if name == "exp" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "log" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "sqrt" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "tanh" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "abs" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "ord" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "intern" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "emit" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "flush" { return KNUM }
+  if name == "fail" {
+    walkArgs(e)
+    return KNUM
+  }
+  if name == "parsenum" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "alloc" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "mark" { return KNUM }
+  if name == "rewind" { return KNUM }
+  if name == "clock" { return KNUM }
+  if name == "buf" {
+    walkExpr(nb[e])
+    return KF32
+  }
+  if name == "grad" {
+    walkExpr(nb[e])
+    return KF32
+  }
+  if name == "bind" {
+    walkArgs(e)
+    return KNUM
+  }
+  if name == "saveBundle" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  if name == "loadBundle" {
+    walkExpr(nb[e])
+    return KNUM
+  }
+  let fi = ffind(na[na[e]])
+  if fi == 0 { die("missing " + name, nline[e], ncol[e]) }
+  if nc[e] != fnPn[fi] { die("arity " + name, nline[e], ncol[e]) }
+  let p = nb[e]
+  let i = 0
+  while i < nc[e] {
+    let ak = walkExpr(p)
+    let prev = fpK[fi * 32 + i]
+    if prev == KNUM {
+      if ak != KNUM { fpK[fi * 32 + i] = ak }
+    } else {
+      if ak != KNUM {
+        if prev != ak { die("param " + name, nline[e], ncol[e]) }
+      }
+    }
+    p = nxt[p]
+    i = i + 1
+  }
+  if fnRet[fi] == KVOID { return KNUM }
+  return fnRet[fi]
+}
+
+fn walkStmt(s, top) {
+  if s == 0 { return }
+  let k = nk[s]
+  if k == 31 { return }
+  if k == 30 { return }
+  if k == 20 {
+    let ek = walkExpr(nb[s])
+    if top == 1 { bindG(na[s], ek) }
+    if top == 0 { bindSc(na[s], ek) }
+    return
+  }
+  if k == 21 {
+    let ek2 = walkExpr(nb[s])
+    let curk = lookKind(na[s])
+    if curk >= 0 {
+      if curk != ek2 { die("this program has no native lowering", nline[s], ncol[s]) }
+    } else {
+      if top == 1 { bindG(na[s], ek2) }
+      if top == 0 { bindSc(na[s], ek2) }
+    }
+    return
+  }
+  if k == 24 {
+    walkExpr(na[s])
+    return
+  }
+  if k == 23 {
+    if nb[s] == 2 {
+      let p = na[s]
+      while p != 0 {
+        walkStmt(p, top)
+        p = nxt[p]
+      }
+      return
+    }
+    walkExpr(na[s])
+    return
+  }
+  if k == 25 {
+    if nb[s] == 0 { return }
+    let rk = walkExpr(na[s])
+    let fi = curFn
+    if fnRet[fi] == KVOID { fnRet[fi] = rk }
+    if fnRet[fi] != rk { die("ret " + lookup(fnName[fi]), nline[s], ncol[s]) }
+    return
+  }
+  if k == 26 {
+    walkExpr(na[s])
+    return
+  }
+  if k == 27 {
+    walkExpr(na[s])
+    let p2 = nb[s]
+    while p2 != 0 {
+      walkStmt(p2, 0)
+      p2 = nxt[p2]
+    }
+    if nd[s] == 2 { walkStmt(nc[s], 0) }
+    if nd[s] == 1 {
+      let p3 = nc[s]
+      while p3 != 0 {
+        walkStmt(p3, 0)
+        p3 = nxt[p3]
+      }
+    }
+    return
+  }
+  if k == 28 {
+    walkExpr(na[s])
+    let p4 = nb[s]
+    while p4 != 0 {
+      walkStmt(p4, 0)
+      p4 = nxt[p4]
+    }
+    return
+  }
+  if k == 29 {
+    if nk[nb[s]] != 7 { die("this program has no native lowering", nline[s], ncol[s]) }
+    if lookup(na[na[nb[s]]]) != "range" { die("for expects range()", nline[s], ncol[s]) }
+    walkExpr(nb[s])
+    bindSc(na[s], KNUM)
+    let p5 = nc[s]
+    while p5 != 0 {
+      walkStmt(p5, 0)
+      p5 = nxt[p5]
+    }
+    return
+  }
+  if k == 22 {
+    let tknd = walkExpr(na[s])
+    walkExpr(nb[s])
+    walkExpr(nc[s])
+    if tknd == KBOOL { die("this program has no native lowering", nline[s], ncol[s]) }
+    if tknd == KSTR { die("this program has no native lowering", nline[s], ncol[s]) }
+    return
+  }
+  die("stmt " + istr(k), nline[s], ncol[s])
+}
+
+fn infer() {
+  let pass = 0
+  while pass < 8 {
+    scN = 0
+    let p = topHead
+    while p != 0 {
+      walkStmt(p, 1)
+      p = nxt[p]
+    }
+    let f = 1
+    while f <= fnN {
+      scN = 0
+      curFn = f
+      let q = 0
+      while q < fnPn[f] {
+        bindSc(paramName[fnP0[f] + q + 1], fpK[f * 32 + q])
+        q = q + 1
+      }
+      let b = fnBody[f]
+      while b != 0 {
+        walkStmt(b, 0)
+        b = nxt[b]
+      }
+      f = f + 1
+    }
+    pass = pass + 1
+  }
+}
+
+fn applyPermits() {
+  let p = topHead
+  while p != 0 {
+    if nk[p] == 31 {
+      let name = lookup(na[p])
+      let s = 1
+      while s <= pSeenN {
+        if lookup(pSeen[s]) == name { die("permit '" + name + "' is already open", nline[p], ncol[p]) }
+        s = s + 1
+      }
+      pSeenN = pSeenN + 1
+      pSeen[pSeenN] = na[p]
+      if name == "steps" { limSteps = nc[p] }
+      if name == "output" { limLines = nc[p] }
+      if name == "depth" { limDepth = nc[p] }
+      if name == "range" { limRange = nc[p] }
+      if name == "files" { limFiles = 1 }
+      if name == "clock" { limClock = 1 }
+    }
+    p = nxt[p]
+  }
+}
+
+fn ty(e) {
+  if e == 0 { return KNUM }
+  let k = nk[e]
+  if k == 1 { return KNUM }
+  if k == 2 { return KSTR }
+  if k == 3 { return KBOOL }
+  if k == 4 {
+    let s = sfind(na[e])
+    if s != 0 { return scKind[s] }
+    let g = gfind(na[e])
+    if g != 0 { return gKind[g] }
+    return KNUM
+  }
+  if k == 5 {
+    if na[e] == 19 { return KBOOL }
+    return KNUM
+  }
+  if k == 6 {
+    let op = na[e]
+    if op >= 29 { if op <= 34 { return KBOOL } }
+    if op == 17 { return KBOOL }
+    if op == 18 { return KBOOL }
+    if op == 35 {
+      if ty(nb[e]) == KSTR { return KSTR }
+      if ty(nc[e]) == KSTR { return KSTR }
+    }
+    return KNUM
+  }
+  if k == 8 {
+    if nk[na[e]] == 4 {
+      if ty(na[e]) == KSTR { return KSTR }
+    }
+    return KNUM
+  }
+  if k == 7 {
+    if nk[na[e]] != 4 { return KNUM }
+    let name = lookup(na[na[e]])
+    if name == "len" { return KNUM }
+    if name == "zeros" {
+      let dt = argN(e, 1)
+      if dt != 0 {
+        if nk[dt] == 2 {
+          if lookup(na[dt]) == "f32" { return KF32 }
+        }
+      }
+      return KF64
+    }
+    if name == "ints" { return KI32 }
+    if name == "bytes" { return KI32 }
+    if name == "readFile" { return KSTR }
+    if name == "chr" { return KSTR }
+    if name == "slice" { return KSTR }
+    if name == "replace" { return KSTR }
+    if name == "lookup" { return KSTR }
+    if name == "numlit" { return KSTR }
+    if name == "buf" { return KF32 }
+    if name == "grad" { return KF32 }
+    let fi = ffind(na[na[e]])
+    if fi != 0 {
+      if fnRet[fi] != KVOID { return fnRet[fi] }
+    }
+    return KNUM
+  }
+  return KNUM
+}
+
+fn vname(id) { return "v_" + lookup(id) }
+fn gname(id) { return "g_" + lookup(id) }
+fn fname(id) { return "f_" + lookup(id) }
+
+fn lhFind(name) {
+  let i = 1
+  while i <= lhN {
+    if lhName[i] == name { return i }
+    i = i + 1
+  }
+  return 0
+}
+
+fn nameOf(id) {
+  if lhFind(id) != 0 { return vname(id) }
+  if curFn != 0 {
+    if sfind(id) != 0 { return vname(id) }
+  }
+  if gfind(id) != 0 { return gname(id) }
+  return vname(id)
+}
+
+fn ctype(k) {
+  if k == KBOOL { return "int" }
+  if k == KSTR { return "Astr" }
+  if k == KF64 { return "Af64" }
+  if k == KF32 { return "Af32" }
+  if k == KI32 { return "Ai32" }
+  return "double"
+}
+
+fn exOf(e) {
+  let k = nk[e]
+  if k == 1 { return litNum(nums[na[e]]) }
+  if k == 3 {
+    if na[e] == 1 { return "1" }
+    return "0"
+  }
+  if k == 2 { return "aegis_lit(" + cString(lookup(na[e])) + ", " + istr(len(lookup(na[e]))) + ")" }
+  if k == 4 { return nameOf(na[e]) }
+  if k == 5 {
+    if na[e] == 19 { return "(!" + truth(nb[e]) + ")" }
+    return "aegis_neg(" + exOf(nb[e]) + ")"
+  }
+  if k == 6 { return exBin(e) + "" }
+  if k == 8 { return exLoad(e) + "" }
+  if k == 7 { return exCall(e) + "" }
+  return "0"
+}
+
+fn truth(e) {
+  let k = ty(e)
+  let v = exOf(e)
+  if k == KBOOL { return "(" + v + ")" }
+  if k == KNUM { return "(" + v + ")" }
+  return "(" + v + ".n != 0)"
+}
+
+fn asStr(e) {
+  if ty(e) == KSTR { return exOf(e) }
+  return "aegis_from_num(" + exOf(e) + ")"
+}
+
+fn floaty(e) {
+  if nk[e] == 1 {
+    if isIntVal(nums[na[e]]) == 0 { return 1 }
+    return 0
+  }
+  if nk[e] == 8 {
+    if nk[na[e]] == 4 {
+      let k = ty(na[e])
+      if k == KF64 { return 1 }
+      if k == KF32 { return 1 }
+    }
+    return 0
+  }
+  if nk[e] == 6 {
+    let op = na[e]
+    if op == 35 {
+      if floaty(nb[e]) == 1 { return 1 }
+      if floaty(nc[e]) == 1 { return 1 }
+    }
+    if op == 36 {
+      if floaty(nb[e]) == 1 { return 1 }
+      if floaty(nc[e]) == 1 { return 1 }
+    }
+    if op == 37 {
+      if floaty(nb[e]) == 1 { return 1 }
+      if floaty(nc[e]) == 1 { return 1 }
+    }
+    if op == 38 {
+      if floaty(nb[e]) == 1 { return 1 }
+      if floaty(nc[e]) == 1 { return 1 }
+    }
+    return 0
+  }
+  if nk[e] == 4 { return 0 }
+  if nk[e] == 7 { return 1 }
+  return 0
+}
+
+fn exBin(e) {
+  let op = na[e]
+  if op == 17 { return "(" + truth(nb[e]) + " ? " + exOf(nc[e]) + " : " + exOf(nb[e]) + ")" }
+  if op == 18 { return "(" + truth(nb[e]) + " ? " + exOf(nb[e]) + " : " + exOf(nc[e]) + ")" }
+  let l = exOf(nb[e])
+  let r = exOf(nc[e])
+  if op == 35 {
+    if ty(nb[e]) == KSTR { return "aegis_concat(" + asStr(nb[e]) + ", " + asStr(nc[e]) + ")" }
+    if ty(nc[e]) == KSTR { return "aegis_concat(" + asStr(nb[e]) + ", " + asStr(nc[e]) + ")" }
+    if floaty(nb[e]) == 1 { return "(" + l + " + " + r + ")" }
+    if floaty(nc[e]) == 1 { return "(" + l + " + " + r + ")" }
+    return "aegis_add(" + l + ", " + r + ")"
+  }
+  if op == 36 {
+    if floaty(nb[e]) == 1 { return "(" + l + " - " + r + ")" }
+    if floaty(nc[e]) == 1 { return "(" + l + " - " + r + ")" }
+    return "aegis_sub(" + l + ", " + r + ")"
+  }
+  if op == 37 {
+    if floaty(nb[e]) == 1 { return "(" + l + " * " + r + ")" }
+    if floaty(nc[e]) == 1 { return "(" + l + " * " + r + ")" }
+    return "aegis_mul(" + l + ", " + r + ")"
+  }
+  if op == 38 { return "aegis_div(" + l + ", " + r + ")" }
+  if op == 39 { return "aegis_mod(" + l + ", " + r + ")" }
+  let sop = "=="
+  if op == 30 { sop = "!=" }
+  if op == 31 { sop = "<" }
+  if op == 32 { sop = "<=" }
+  if op == 33 { sop = ">" }
+  if op == 34 { sop = ">=" }
+  if ty(nb[e]) == KSTR {
+    if ty(nc[e]) == KSTR {
+      let cmp = "aegis_strcmp(" + exOf(nb[e]) + ", " + exOf(nc[e]) + ")"
+      if op == 29 { return "(" + cmp + " == 0)" }
+      if op == 30 { return "(" + cmp + " != 0)" }
+      return "(" + cmp + " " + sop + " 0)"
+    }
+  }
+  return "(" + l + " " + sop + " " + r + ")"
+}
+
+fn ixOf(e) {
+  if nk[e] == 4 {
+    if lhFind(na[e]) != 0 { return vname(na[e]) }
+    return "(int)(" + nameOf(na[e]) + ")"
+  }
+  if nk[e] == 1 { return istr(nums[na[e]]) }
+  if nk[e] == 6 {
+    let op = na[e]
+    if op == 35 { return "(" + ixOf(nb[e]) + " + " + ixOf(nc[e]) + ")" }
+    if op == 36 { return "(" + ixOf(nb[e]) + " - " + ixOf(nc[e]) + ")" }
+    if op == 37 { return "(" + ixOf(nb[e]) + " * " + ixOf(nc[e]) + ")" }
+  }
+  return "(int)(" + exOf(e) + ")"
+}
+
+fn splitMul(s) {
+  partN = 0
+  let piece = ""
+  let i = 0
+  let n = len(s)
+  while i <= n {
+    let br = 0
+    if i == n { br = 1 }
+    if i < n {
+      if ord(slice(s, i, i + 1)) == 42 { br = 1 }
+    }
+    if br == 1 {
+      if piece != "1" {
+        if piece != "" {
+          partN = partN + 1
+          partS[partN] = intern(piece)
+        }
+      }
+      piece = ""
+    } else {
+      piece = piece + slice(s, i, i + 1)
+    }
+    i = i + 1
+  }
+}
+
+fn joinStar() {
+  let i = 1
+  while i <= partN {
+    let j = i + 1
+    while j <= partN {
+      if lookup(partS[j]) < lookup(partS[i]) {
+        let tmp = partS[i]
+        partS[i] = partS[j]
+        partS[j] = tmp
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  if partN == 0 { return "1" }
+  let s = lookup(partS[1])
+  let k = 2
+  while k <= partN {
+    s = s + "*" + lookup(partS[k])
+    k = k + 1
+  }
+  return s
+}
+
+fn canon(e) {
+  if e == 0 { return "" }
+  if nk[e] == 1 {
+    if isIntVal(nums[na[e]]) == 1 { return istr(nums[na[e]]) }
+    return ""
+  }
+  if nk[e] == 4 { return lookup(na[e]) }
+  if nk[e] == 7 {
+    if nk[na[e]] == 4 {
+      if lookup(na[na[e]]) == "len" {
+        if nk[nb[e]] == 4 { return "len(" + lookup(na[nb[e]]) + ")" }
+      }
+    }
+    return ""
+  }
+  if nk[e] == 6 {
+    if na[e] == 37 {
+      let l = canon(nb[e])
+      let r = canon(nc[e])
+      if l == "" { return "" }
+      if r == "" { return "" }
+      splitMul(l + "*" + r)
+      return joinStar()
+    }
+    if na[e] == 35 {
+      let l2 = canon(nb[e])
+      let r2 = canon(nc[e])
+      if l2 == "" { return "" }
+      if r2 == "" { return "" }
+      splitMul(l2)
+      let n1 = partN
+      let a1 = partS[1]
+      let a2 = partS[2]
+      let a3 = partS[3]
+      let a4 = partS[4]
+      splitMul(r2)
+      let n2 = partN
+      let b1 = partS[1]
+      let b2 = partS[2]
+      let b3 = partS[3]
+      let b4 = partS[4]
+      partN = 0
+      if n1 >= 1 {
+        partN = partN + 1
+        partS[partN] = a1
+      }
+      if n1 >= 2 {
+        partN = partN + 1
+        partS[partN] = a2
+      }
+      if n1 >= 3 {
+        partN = partN + 1
+        partS[partN] = a3
+      }
+      if n1 >= 4 {
+        partN = partN + 1
+        partS[partN] = a4
+      }
+      if n2 >= 1 {
+        partN = partN + 1
+        partS[partN] = b1
+      }
+      if n2 >= 2 {
+        partN = partN + 1
+        partS[partN] = b2
+      }
+      if n2 >= 3 {
+        partN = partN + 1
+        partS[partN] = b3
+      }
+      if n2 >= 4 {
+        partN = partN + 1
+        partS[partN] = b4
+      }
+      let i = 1
+      while i <= partN {
+        let j = i + 1
+        while j <= partN {
+          if lookup(partS[j]) < lookup(partS[i]) {
+            let tmp = partS[i]
+            partS[i] = partS[j]
+            partS[j] = tmp
+          }
+          j = j + 1
+        }
+        i = i + 1
+      }
+      let s = lookup(partS[1])
+      let k2 = 2
+      while k2 <= partN {
+        s = s + "+" + lookup(partS[k2])
+        k2 = k2 + 1
+      }
+      return s
+    }
+  }
+  return ""
+}
+
+fn syPut(key, val) {
+  let i = 1
+  while i <= syN {
+    if syKey[i] == key {
+      syVal[i] = val
+      return
+    }
+    i = i + 1
+  }
+  syN = syN + 1
+  syKey[syN] = key
+  syVal[syN] = val
+}
+
+fn syGet(key) {
+  let i = 1
+  while i <= syN {
+    if syKey[i] == key { return syVal[i] }
+    i = i + 1
+  }
+  return 0
+}
+
+fn prHas(s) {
+  let id = intern(s)
+  let i = 1
+  while i <= prN {
+    if prStr[i] == id { return 1 }
+    i = i + 1
+  }
+  return 0
+}
+
+fn noteGuard(e) {
+  if nk[e] != 6 { return }
+  if na[e] != 34 {
+    if na[e] != 33 { return }
+  }
+  if nk[nb[e]] != 7 { return }
+  if nk[na[nb[e]]] != 4 { return }
+  if lookup(na[na[nb[e]]]) != "len" { return }
+  if nk[nb[nb[e]]] != 4 { return }
+  let rhs = canon(nc[e])
+  if rhs == "" { return }
+  prN = prN + 1
+  prStr[prN] = intern(lookup(na[nb[nb[e]]]) + ">=" + rhs)
+}
+
+fn upper(e) {
+  if nk[e] == 4 {
+    let h = lhFind(na[e])
+    if h == 0 { return "" }
+    return lookup(lhCanon[h])
+  }
+  if nk[e] == 1 {
+    if isIntVal(nums[na[e]]) == 1 {
+      if nums[na[e]] >= 0 { return istr(nums[na[e]] + 1) }
+    }
+    return ""
+  }
+  if nk[e] == 6 {
+    if na[e] == 35 {
+      if nk[nb[e]] == 6 {
+        if na[nb[e]] == 37 {
+          if nk[nc[e]] == 4 {
+            let iName = 0
+            let stride = ""
+            if nk[nb[nb[e]]] == 4 {
+              iName = na[nb[nb[e]]]
+              stride = canon(nc[nb[e]])
+            }
+            if nk[nc[nb[e]]] == 4 {
+              if iName == 0 {
+                iName = na[nc[nb[e]]]
+                stride = canon(nb[nb[e]])
+              }
+            }
+            let kHi = lhFind(na[nc[e]])
+            let iHi = lhFind(iName)
+            if iName != 0 {
+              if stride != "" {
+                if kHi != 0 {
+                  if iHi != 0 {
+                    if lookup(lhCanon[kHi]) == stride {
+                      splitMul(lookup(lhCanon[iHi]) + "*" + stride)
+                      return joinStar()
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if upper(nb[e]) != "" {
+        if canon(nc[e]) == "1" { return upper(nb[e]) }
+      }
+    }
+  }
+  return ""
+}
+
+fn isSafe(bufName, index) {
+  let need = upper(index)
+  if need == "" { return 0 }
+  let key = "g:" + lookup(bufName)
+  if sfind(bufName) != 0 { key = "l:" + lookup(bufName) }
+  let got = syGet(intern(key))
+  if got != 0 {
+    if lookup(got) == need { return 1 }
+  }
+  if prHas(lookup(bufName) + ">=" + need) == 1 { return 1 }
+  return 0
+}
+
+fn exLoad(e) {
+  if nk[na[e]] != 4 { return "0" }
+  let k = ty(na[e])
+  let buf = nameOf(na[na[e]])
+  let ix = ixOf(nb[e])
+  let raw = isSafe(na[na[e]], nb[e])
+  if k == KSTR { return "aegis_char_at(" + buf + ", " + ix + ")" }
+  if k == KF32 {
+    if raw == 1 { return "(double)" + buf + ".d[" + ix + "]" }
+    return "aegis_f32_at(" + buf + ", " + ix + ")"
+  }
+  if k == KI32 {
+    if raw == 1 { return "(double)" + buf + ".d[" + ix + "]" }
+    return "aegis_i32_at(" + buf + ", " + ix + ")"
+  }
+  if raw == 1 { return buf + ".d[" + ix + "]" }
+  return "aegis_f64_at(" + buf + ", " + ix + ")"
+}
+
+fn exCall(e) {
+  if nk[na[e]] != 4 { return "0" }
+  let name = lookup(na[na[e]])
+  if name == "len" {
+    if nk[nb[e]] == 4 {
+      let k = ty(nb[e])
+      if k == KSTR { return nameOf(na[nb[e]]) + ".n" }
+      if k == KF64 { return nameOf(na[nb[e]]) + ".n" }
+      if k == KF32 { return nameOf(na[nb[e]]) + ".n" }
+      if k == KI32 { return nameOf(na[nb[e]]) + ".n" }
+    }
+    if nk[nb[e]] == 2 { return istr(len(lookup(na[nb[e]]))) }
+    return exOf(nb[e]) + ".n"
+  }
+  if name == "zeros" {
+    let item = na[nb[e]]
+    let n = "0"
+    if item != 0 { n = "(int)(" + exOf(item) + ")" }
+    if ty(e) == KF32 { return "aegis_f32_alloc(" + n + ")" }
+    return "aegis_f64_alloc(" + n + ")"
+  }
+  if name == "ints" { return "aegis_i32_alloc((int)(" + exOf(nb[e]) + "))" }
+  if name == "bytes" { return "aegis_bytes(" + exOf(nb[e]) + ")" }
+  if name == "readFile" { return "aegis_read(" + exOf(nb[e]) + ", " + istr(nline[e]) + ", " + istr(ncol[e]) + ")" }
+  if name == "exp" { return "exp(" + exOf(nb[e]) + ")" }
+  if name == "log" { return "log(" + exOf(nb[e]) + ")" }
+  if name == "sqrt" { return "sqrt(" + exOf(nb[e]) + ")" }
+  if name == "tanh" { return "tanh(" + exOf(nb[e]) + ")" }
+  if name == "abs" { return "fabs(" + exOf(nb[e]) + ")" }
+  if name == "chr" { return "aegis_chr((int)(" + exOf(nb[e]) + "))" }
+  if name == "slice" { return "aegis_slice(" + exOf(nb[e]) + ", " + exOf(argN(e, 1)) + ", " + exOf(argN(e, 2)) + ", " + istr(nline[e]) + ", " + istr(ncol[e]) + ")" }
+  if name == "ord" { return "aegis_ord(" + exOf(nb[e]) + ")" }
+  if name == "intern" { return "aegis_intern(" + exOf(nb[e]) + ")" }
+  if name == "lookup" { return "aegis_lookup(" + exOf(nb[e]) + ", " + istr(nline[e]) + ", " + istr(ncol[e]) + ")" }
+  if name == "emit" { return "aegis_emit(" + exOf(nb[e]) + ")" }
+  if name == "flush" { return "aegis_flush()" }
+  if name == "fail" { return "aegis_raise(" + exOf(nb[e]) + ", " + exOf(argN(e, 1)) + ", " + exOf(argN(e, 2)) + ")" }
+  if name == "replace" { return "aegis_replace(" + exOf(nb[e]) + ", " + exOf(argN(e, 1)) + ", " + exOf(argN(e, 2)) + ")" }
+  if name == "numlit" { return "aegis_numlit(" + exOf(nb[e]) + ")" }
+  if name == "parsenum" { return "aegis_parsenum(" + exOf(nb[e]) + ")" }
+  if name == "alloc" { return "aegis_pool_alloc(" + exOf(nb[e]) + ")" }
+  if name == "buf" { return "aegis_pool_buf(" + exOf(nb[e]) + ")" }
+  if name == "grad" { return "aegis_pool_grad(" + exOf(nb[e]) + ")" }
+  if name == "mark" { return "aegis_pool_mark()" }
+  if name == "rewind" { return "aegis_pool_rewind()" }
+  if name == "bind" { return "aegis_pool_bind(" + exOf(nb[e]) + ", " + exOf(argN(e, 1)) + ", " + istr(nline[e]) + ", " + istr(ncol[e]) + ")" }
+  if name == "saveBundle" { return "aegis_pool_save(" + exOf(nb[e]) + ", " + istr(nline[e]) + ", " + istr(ncol[e]) + ")" }
+  if name == "loadBundle" { return "aegis_pool_load(" + exOf(nb[e]) + ", " + istr(nline[e]) + ", " + istr(ncol[e]) + ")" }
+  if name == "clock" { return "aegis_millis(" + istr(nline[e]) + ", " + istr(ncol[e]) + ")" }
+  let fi = ffind(na[na[e]])
+  if fi == 0 { return "0" }
+  let args = ""
+  let p = nb[e]
+  let first = 1
+  while p != 0 {
+    if first == 0 { args = args + ", " }
+    first = 0
+    args = args + exOf(p)
+    p = nxt[p]
+  }
+  return fname(na[na[e]]) + "(" + args + ")"
+}
+
+fn exprSym(e) {
+  if nk[e] != 7 { return "" }
+  if nk[na[e]] != 4 { return "" }
+  let name = lookup(na[na[e]])
+  if name == "zeros" {
+    if nk[nb[e]] == 9 {
+      if nb[nb[e]] == 1 { return canon(na[nb[e]]) }
+    }
+  }
+  if name == "ints" { return canon(nb[e]) }
+  return ""
+}
+
+fn emitStmt(s, indent) {
+  let pad = pads(indent)
+  let k = nk[s]
+  if k == 20 {
+    let ek = ty(nb[s])
+    bindSc(na[s], ek)
+    let sym = exprSym(nb[s])
+    if sym != "" {
+      let key = "l:" + lookup(na[s])
+      if curFn == 0 { key = "g:" + lookup(na[s]) }
+      syPut(intern(key), intern(sym))
+    }
+    if curFn == 0 {
+      chunk = chunk + pad + gname(na[s]) + " = " + exOf(nb[s]) + ";"
+    } else {
+      chunk = chunk + pad + ctype(ek) + " " + vname(na[s]) + " = " + exOf(nb[s]) + ";"
+    }
+    return
+  }
+  if k == 21 {
+    let nm2 = gname(na[s])
+    if sfind(na[s]) != 0 { nm2 = vname(na[s]) }
+    chunk = chunk + pad + nm2 + " = " + exOf(nb[s]) + ";"
+    return
+  }
+  if k == 24 {
+    let ek2 = ty(na[s])
+    let call = "aegis_say_num(" + exOf(na[s]) + ")"
+    if ek2 == KSTR { call = "aegis_say_str(" + exOf(na[s]) + ")" }
+    if ek2 == KBOOL { call = "aegis_say_bool(" + exOf(na[s]) + ")" }
+    chunk = chunk + pad + call + ";"
+    return
+  }
+  if k == 23 {
+    if nb[s] == 2 {
+      let saved = intern(chunk)
+      chunk = ""
+      emitBody(na[s], indent + 1)
+      let body = intern(chunk)
+      chunk = lookup(saved)
+      chunk = chunk + pad + "{\n" + lookup(body) + "\n" + pad + "}"
+      return
+    }
+    if nk[na[s]] == 30 { return }
+    chunk = chunk + pad + exOf(na[s]) + ";"
+    return
+  }
+  if k == 25 {
+    if nb[s] == 0 {
+      chunk = chunk + pad + "{ aegis_depth--; return; }"
+      return
+    }
+    let fi = curFn
+    let rt = ctype(fnRet[fi])
+    chunk = chunk + pad + "{ " + rt + " aegis_ret = " + exOf(na[s]) + "; aegis_depth--; return aegis_ret; }"
+    return
+  }
+  if k == 26 {
+    noteGuard(na[s])
+    let msg = "guard failed"
+    if nc[s] == 1 { msg = lookup(nb[s]) }
+    chunk = chunk + pad + "if (!" + truth(na[s]) + ") aegis_fail_at(" + cString(msg) + ", " + istr(nline[s]) + ", " + istr(ncol[s]) + ");"
+    return
+  }
+  if k == 27 {
+    let saved2 = intern(chunk)
+    chunk = ""
+    emitBody(nb[s], indent + 1)
+    let th = intern(chunk)
+    chunk = ""
+    let el = intern("")
+    if nd[s] == 2 {
+      emitStmt(nc[s], indent + 1)
+      el = intern(chunk)
+    }
+    if nd[s] == 1 {
+      emitBody(nc[s], indent + 1)
+      el = intern(chunk)
+    }
+    chunk = lookup(saved2)
+    chunk = chunk + pad + "if (" + truth(na[s]) + ") {\n" + lookup(th) + "\n" + pad + "}"
+    if nd[s] != 0 { chunk = chunk + " else {\n" + lookup(el) + "\n" + pad + "}" }
+    return
+  }
+  if k == 28 {
+    let saved3 = intern(chunk)
+    chunk = ""
+    emitBody(nb[s], indent + 1)
+    let body = intern(chunk)
+    chunk = lookup(saved3)
+    chunk = chunk + pad + "while (" + truth(na[s]) + ") {\n" + pad + "  aegis_tick(" + istr(nline[s]) + ", " + istr(ncol[s]) + ");\n" + lookup(body) + "\n" + pad + "}"
+    return
+  }
+  if k == 29 {
+    emitFor(s, indent)
+    return
+  }
+  if k == 22 {
+    if nk[na[s]] != 4 {
+      chunk = chunk + pad + "aegis_fail_at(\"index assign expects a name\", " + istr(nline[na[s]]) + ", " + istr(ncol[na[s]]) + ");"
+      return
+    }
+    let bk = ty(na[s])
+    let buf = nameOf(na[na[s]])
+    let ix = ixOf(nb[s])
+    let raw = isSafe(na[na[s]], nb[s])
+    let rhs = exOf(nc[s])
+    let st = "aegis_f64_put(" + buf + ", " + ix + ", " + rhs + ")"
+    if bk == KF32 {
+      if raw == 1 { st = buf + ".d[" + ix + "] = (float)(" + rhs + ")" }
+      if raw == 0 { st = "aegis_f32_put(" + buf + ", " + ix + ", " + rhs + ")" }
+    }
+    if bk == KI32 {
+      if raw == 1 { st = buf + ".d[" + ix + "] = (int)(" + rhs + ")" }
+      if raw == 0 { st = "aegis_i32_put(" + buf + ", " + ix + ", (int)(" + rhs + "))" }
+    }
+    if bk != KF32 {
+      if bk != KI32 {
+        if raw == 1 { st = buf + ".d[" + ix + "] = (" + rhs + ")" }
+      }
+    }
+    chunk = chunk + pad + st + ";"
+    return
+  }
+  if k == 30 { return }
+  if k == 31 { return }
+}
+
+fn emitBody(head, indent) {
+  let p = head
+  let first = 1
+  while p != 0 {
+    if nk[p] != 30 {
+      if nk[p] != 31 {
+        if first == 0 { chunk = chunk + "\n" }
+        first = 0
+        emitStmt(p, indent)
+      }
+    }
+    p = nxt[p]
+  }
+}
+
+fn emitFor(s, indent) {
+  let saved = intern(chunk)
+  let mark = scN
+  let lmark = lhN
+  let range = nb[s]
+  let argc = nc[range]
+  let a0 = nb[range]
+  let a1 = argN(range, 1)
+  let start = "0"
+  let end = exOf(a0)
+  if argc == 1 { end = exOf(a0) }
+  if argc >= 2 {
+    start = exOf(a0)
+    end = exOf(a1)
+  }
+  let step = "1"
+  if argc == 3 { step = exOf(argN(range, 2)) }
+  let startOk = 0
+  if argc == 1 { startOk = 1 }
+  if argc >= 2 {
+    if nk[a0] == 1 {
+      if nums[na[a0]] == 0 { startOk = 1 }
+    }
+  }
+  let stepOk = 1
+  if argc == 3 {
+    stepOk = 0
+    if nk[argN(range, 2)] == 1 {
+      if nums[na[argN(range, 2)]] == 1 { stepOk = 1 }
+    }
+  }
+  let hi = a0
+  if argc >= 2 { hi = a1 }
+  if startOk == 1 {
+    if stepOk == 1 {
+      let key = canon(hi)
+      if key != "" {
+        lhN = lhN + 1
+        lhName[lhN] = na[s]
+        lhCanon[lhN] = intern(key)
+      }
+    }
+  }
+  bindSc(na[s], KNUM)
+  loopDepth = loopDepth + 1
+  chunk = ""
+  emitBody(nc[s], indent + 2)
+  loopDepth = loopDepth - 1
+  let body = intern(chunk)
+  scN = mark
+  lhN = lmark
+  chunk = lookup(saved)
+  let pad = pads(indent)
+  let parallel = 0
+  let fnm = ""
+  if curFn != 0 { fnm = lookup(fnName[curFn]) }
+  if fnm == "gemm" { parallel = 1 }
+  if fnm == "gemm_at" { parallel = 1 }
+  if fnm == "gemm_ta" { parallel = 1 }
+  if fnm == "gemm_add" { parallel = 1 }
+  if fnm == "gemm_at_add" { parallel = 1 }
+  if fnm == "gemm_ta_add" { parallel = 1 }
+  if loopDepth != 0 { parallel = 0 }
+  let pragma = ""
+  if parallel == 1 {
+    pragma = pad + "#ifdef _OPENMP\n" + pad + "#pragma omp parallel for schedule(static) if(((int)(" + end + ")) >= 64)\n" + pad + "#endif\n"
+  }
+  let id = vname(na[s])
+  chunk = chunk + pad + "{\n"
+  chunk = chunk + pad + "  aegis_check_range(" + start + ", " + end + ", " + step + ", " + istr(nline[s]) + ", " + istr(ncol[s]) + ");\n"
+  chunk = chunk + pad + "  if ((" + step + ") > 0) {\n"
+  chunk = chunk + pragma
+  chunk = chunk + pad + "    for (int " + id + " = (int)(" + start + "); " + id + " < (int)(" + end + "); " + id + " += (int)(" + step + ")) {\n"
+  chunk = chunk + lookup(body) + "\n"
+  chunk = chunk + pad + "    }\n"
+  chunk = chunk + pad + "  } else {\n"
+  chunk = chunk + pad + "    for (int " + id + " = (int)(" + start + "); " + id + " > (int)(" + end + "); " + id + " += (int)(" + step + ")) {\n"
+  chunk = chunk + lookup(body) + "\n"
+  chunk = chunk + pad + "    }\n"
+  chunk = chunk + pad + "  }\n"
+  chunk = chunk + pad + "}"
+}
+
+fn emitFn(f) {
+  let saved = intern(chunk)
+  scN = 0
+  curFn = f
+  loopDepth = 0
+  let q = 0
+  while q < fnPn[f] {
+    bindSc(paramName[fnP0[f] + q + 1], fpK[f * 32 + q])
+    q = q + 1
+  }
+  chunk = ""
+  emitBody(fnBody[f], 1)
+  let body = intern(chunk)
+  scN = 0
+  chunk = lookup(saved)
+  let ret = fnRet[f]
+  let rts = "void"
+  if ret != KVOID { rts = ctype(ret) }
+  let args = ""
+  let i = 0
+  while i < fnPn[f] {
+    if i > 0 { args = args + ", " }
+    args = args + ctype(fpK[f * 32 + i]) + " " + vname(paramName[fnP0[f] + i + 1])
+    i = i + 1
+  }
+  let sig = "static " + rts + " " + fname(fnName[f]) + "(" + args + ")"
+  chunk = chunk + sig + " {\n"
+  chunk = chunk + "  if (++aegis_depth > " + istr(limDepth) + ") aegis_fail_at(\"shield stopped the program — call stack too deep\", " + istr(fnLine[f]) + ", " + istr(fnCol[f]) + ");\n"
+  if len(lookup(body)) > 0 { chunk = chunk + lookup(body) + "\n" }
+  if ret != KVOID { chunk = chunk + "  aegis_depth--;\n" }
+  if ret == KVOID { chunk = chunk + "  aegis_depth--;\n" }
+  if ret == KNUM { chunk = chunk + "  return 0;\n" }
+  if ret == KBOOL { chunk = chunk + "  return 0;\n" }
+  if ret != KVOID {
+    if ret != KNUM {
+      if ret != KBOOL { chunk = chunk + "  return (" + ctype(ret) + "){0};\n" }
+    }
+  }
+  chunk = chunk + "}\n"
+}
+
+fn compile_main() {
+  src = readFile("input.aeg")
+  fnDepth = 0
+  lexOf()
+  pi = 1
+  parseAll()
+  applyPermits()
+  infer()
+  let pre = readFile("prelude.txt")
+  pre = replace(pre, "@@STEPS@@", istr(limSteps))
+  pre = replace(pre, "@@LINES@@", istr(limLines))
+  pre = replace(pre, "@@RANGE@@", istr(limRange))
+  pre = replace(pre, "@@FILES@@", istr(limFiles))
+  pre = replace(pre, "@@CLOCK@@", istr(limClock))
+  emit(pre)
+  emit("\n")
+  if gN > 0 {
+    let i = 1
+    while i <= gN {
+      emit("static " + ctype(gKind[i]) + " " + gname(gName[i]) + ";\n")
+      i = i + 1
+    }
+  }
+  chunk = ""
+  let f = 1
+  while f <= fnN {
+    let ret = fnRet[f]
+    let rts = "void"
+    if ret != KVOID { rts = ctype(ret) }
+    let args = ""
+    let i2 = 0
+    while i2 < fnPn[f] {
+      if i2 > 0 { args = args + ", " }
+      args = args + ctype(fpK[f * 32 + i2]) + " " + vname(paramName[fnP0[f] + i2 + 1])
+      i2 = i2 + 1
+    }
+    emit("static " + rts + " " + fname(fnName[f]) + "(" + args + ");\n")
+    f = f + 1
+  }
+  f = 1
+  while f <= fnN {
+    chunk = ""
+    emitFn(f)
+    emit(chunk)
+    f = f + 1
+  }
+  chunk = ""
+  scN = 0
+  curFn = 0
+  emitBody(topHead, 1)
+  let mainBody = chunk
+  emit("int main(int argc, char **argv) {\n")
+  emit("  aegis_boot(argc, argv);\n")
+  if len(mainBody) > 0 { emit(mainBody + "\n") }
+  emit("  aegis_shutdown();\n")
+  emit("  return 0;\n")
+  emit("}")
+  flush()
+}
+
+compile_main()

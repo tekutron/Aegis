@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { grantFiles, revokeFiles } from "./files.ts";
 import { jsPort } from "./machine.ts";
 import { TRAIN_SOURCE } from "./llm.ts";
-import { emitNative } from "./nemit.ts";
+import { emitNative } from "./selfhost.ts";
 import { runAegis } from "./vm.ts";
 
 const GEMM = `
