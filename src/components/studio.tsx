@@ -10,6 +10,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { blankProgram, examples, runAegis, type RunResult } from "@/aegis";
+import { deviceLine, probeGpu } from "@/aegis/gpu";
 import { CodeEditor } from "@/components/code-editor";
 
 type Pane = "code" | "out" | "guide";
@@ -79,6 +80,7 @@ export function Studio() {
   const [pane, setPane] = useState<Pane>("code");
   const [result, setResult] = useState<RunResult | null>(null);
   const [ready, setReady] = useState(false);
+  const [device, setDevice] = useState(deviceLine());
 
   useEffect(() => {
     const draft = localStorage.getItem(DRAFT_KEY);
@@ -96,6 +98,7 @@ export function Studio() {
     }
     setSaved(loadSaved());
     setReady(true);
+    void probeGpu().then(() => setDevice(deviceLine()));
   }, []);
 
   useEffect(() => {
@@ -283,7 +286,7 @@ export function Studio() {
               Guide
             </PaneButton>
           </div>
-          {pane === "guide" ? <Guide /> : <Output result={result} />}
+          {pane === "guide" ? <Guide /> : <Output result={result} device={device} />}
         </aside>
       </div>
 
@@ -404,7 +407,7 @@ function Library({
   );
 }
 
-function Output({ result }: { result: RunResult | null }) {
+function Output({ result, device }: { result: RunResult | null; device: string }) {
   if (!result) {
     return (
       <div className="flex flex-1 flex-col justify-center gap-2 px-5 py-8">
@@ -429,7 +432,7 @@ function Output({ result }: { result: RunResult | null }) {
           </div>
         </div>
       ) : null}
-      {result.core ? <CoreStrip result={result} /> : null}
+      {result.core ? <CoreStrip result={result} device={device} /> : null}
       <div className="min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-sm leading-6" aria-live="polite">
         {result.lines.length === 0 && !result.error ? (
           <p className="font-sans text-sm text-muted">The program finished without saying anything.</p>
@@ -445,7 +448,7 @@ function Output({ result }: { result: RunResult | null }) {
   );
 }
 
-function CoreStrip({ result }: { result: RunResult }) {
+function CoreStrip({ result, device }: { result: RunResult; device: string }) {
   const core = result.core;
   if (!core) return null;
   const effects = core.permits.length > 0 ? core.permits.join(", ") : "none";
@@ -455,6 +458,7 @@ function CoreStrip({ result }: { result: RunResult }) {
         {core.instructions} instructions · {core.proved} erased · {core.live} live
       </p>
       <p>effects {effects}</p>
+      <p>{device}. The page is JavaScript. The program is Aegis.</p>
       {core.listing.map((line) => (
         <p key={line}>{line}</p>
       ))}

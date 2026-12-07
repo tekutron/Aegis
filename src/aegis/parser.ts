@@ -2,7 +2,7 @@ import type { Expr, Stmt } from "./ast.ts";
 import { AegisError } from "./errors.ts";
 import { lex, type Token, type TokenType } from "./lexer.ts";
 
-const TYPES = new Set(["number", "text", "bool", "list", "fn", "null", "seal", "vec"]);
+const TYPES = new Set(["number", "text", "bool", "list", "fn", "null", "seal", "vec", "vocab", "profile"]);
 const PERMITS = new Set(["clock", "entropy"]);
 
 export function parse(source: string): Stmt[] {

@@ -1,4 +1,8 @@
 import type { Chunk } from "./compile.ts";
+import type { Profile } from "./train.ts";
+import type { Vocab } from "./tokenizer.ts";
+import { isProfile } from "./train.ts";
+import { isVocab } from "./tokenizer.ts";
 
 export type Box = { v: Value; live: boolean };
 
@@ -43,7 +47,9 @@ export type Value =
   | NativeFn
   | Seal
   | Vec
-  | Cursor;
+  | Cursor
+  | Vocab
+  | Profile;
 
 export function isFn(value: Value): value is Closure {
   return typeof value === "object" && value !== null && !Array.isArray(value) && value.kind === "fn";
@@ -82,6 +88,8 @@ export function typeOf(value: Value): string {
   if (isFn(value) || isNative(value)) return "fn";
   if (isSeal(value)) return "seal";
   if (isVec(value)) return "vec";
+  if (isVocab(value)) return "vocab";
+  if (isProfile(value)) return "profile";
   return "null";
 }
 
@@ -129,6 +137,8 @@ export function display(value: Value, quote: boolean): string {
   }
   if (isFn(value)) return value.name ? `<fn ${value.name}>` : "<fn>";
   if (isNative(value)) return `<fn ${value.name}>`;
+  if (isVocab(value)) return `vocab ${value.tokens.length}`;
+  if (isProfile(value)) return `profile ${value.vocab}x${value.dim}`;
   return "<value>";
 }
 

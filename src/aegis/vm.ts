@@ -1,6 +1,7 @@
 import { type Chunk, type Compiled, compile, countOps, listing, Op } from "./compile.ts";
 import { AegisError } from "./errors.ts";
 import { executeJs } from "./jsrun.ts";
+import { deviceLine } from "./gpu.ts";
 import { rangeSpan, createBuiltins } from "./stdlib.ts";
 import {
   applyBin,
@@ -38,6 +39,7 @@ export interface CoreProfile {
   live: number;
   permits: string[];
   listing: string[];
+  device: string;
 }
 
 export interface RunResult {
@@ -73,6 +75,7 @@ export function runAegis(source: string): RunResult {
     live: compiled.live,
     permits: compiled.permits,
     listing: listing(compiled.chunk, 5),
+    device: deviceLine(),
   });
   const ran = executeJs(source, compiled.permits);
   if (ran.ok) return finish(true, ran.lines, null, ran.steps, started, profile(ran.steps));
@@ -126,6 +129,7 @@ export class VM {
       live: this.compiled.live,
       permits: this.compiled.permits,
       listing: listing(this.compiled.chunk, 5),
+      device: deviceLine(),
     };
   }
 

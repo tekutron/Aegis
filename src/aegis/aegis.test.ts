@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { emitC } from "./cemit.ts";
 import { runAegis } from "./index.ts";
 import { jsPort, wasmPort } from "./machine.ts";
+import { deviceLine, probeGpu } from "./gpu.ts";
 
 function run(source: string) {
   return runAegis(source);
@@ -322,6 +323,29 @@ say sumTo(1000)
     const result = run(`say silu(1)`);
     assert.equal(result.ok, true, result.error?.message);
     assert.equal(result.lines[0], "0.73105857863");
+  });
+
+  it("trains a weight profile on a byte-pair vocab", () => {
+    const result = run(`
+let text = "to be or not to be"
+let vocab = trainVocab(text, 8)
+let ids = encode(vocab, text)
+say decode(vocab, ids)
+let model = initModel(vocab, 8)
+let first = step(model, ids)
+let loss = first
+for i in range(0, 20) { loss = step(model, ids) }
+say first > loss
+say model
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(result.lines[0], "to be or not to be");
+    assert.equal(result.lines[1], "true");
+    assert.match(result.lines[2] ?? "", /^profile /);
+    assert.match(deviceLine(), /^numeric wasm · gpu /);
+    return probeGpu().then((state) => {
+      assert.ok(state === "off" || state === "live");
+    });
   });
 });
 

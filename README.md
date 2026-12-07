@@ -55,11 +55,16 @@ A transformer step is `attention`, then `rmsnorm`, then a `gelu` layer, then `ma
 The same loops are in [src/aegis/port/numeric.c](src/aegis/port/numeric.c). That file is the portable core: compile it with any C compiler, and a GPU port starts there instead of in the JavaScript host. In this engine, `dot` and `matmul` run on a WebAssembly port of those loops when the machine has one, and on the same JavaScript loops when it does not. `silu` is the activation beside `gelu`. Scalar programs also lower to C through the port emitter (`emitC`), so a `for` over `range` can be built as a native binary. The rest of a program still runs as JavaScript, because that is the machine the studio has. When a counted loop cannot overflow a safe integer, the compiler emits a raw add and the check stays on the path that can.
 
 ```aegis
-let q = [vec [1, 0], vec [0, 1]]
-let k = [vec [1, 0], vec [0, 1]]
-let v = [vec [2, 0], vec [0, 3]]
-say attention(q, k, v)[0]
+let text = "to be or not to be"
+let vocab = trainVocab(text, 8)
+let ids = encode(vocab, text)
+let model = initModel(vocab, 8)
+say step(model, ids)
 ```
+
+`trainVocab` learns byte-pair merges. `encode` and `decode` use that vocab. `initModel` builds a weight profile, and `step` runs one next-token pass and updates the weights in place. That is a training loop for a tiny model, not a trained language model.
+
+The studio page itself stays JavaScript. A browser draws the editor with JavaScript, and a synchronous program cannot sit and wait for a GPU to read a buffer back. `dot` and `matmul` therefore stay on the WebAssembly core. The studio still asks the GPU, when the machine has one, to compute a 2×2 product and keeps it only if that product matches. The status line says `gpu live` or `gpu off`.
 
 ## Values
 

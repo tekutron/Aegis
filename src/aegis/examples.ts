@@ -200,6 +200,28 @@ say rmsnorm(vec [3, 4])
 say gelu(vec [-1, 0, 2])
 `,
   },
+  {
+    id: "train",
+    title: "Train",
+    blurb: "A vocab, a weight profile, one loop",
+    source: `# Train a tiny next-token model on one line.
+# The vocab is byte-pair. The profile holds the weights. step updates them.
+
+let text = "to be or not to be"
+let vocab = trainVocab(text, 8)
+let ids = encode(vocab, text)
+say decode(vocab, ids)
+let model = initModel(vocab, 8)
+let first = step(model, ids)
+let loss = first
+for i in range(0, 20) {
+  loss = step(model, ids)
+}
+say first
+say loss
+say model
+`,
+  },
 ];
 
 export const blankProgram = `# New program

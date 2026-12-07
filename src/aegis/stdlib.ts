@@ -1,4 +1,6 @@
 import { installKernels } from "./kernel.ts";
+import { isProfile, modelFrom, step } from "./train.ts";
+import { decode, encode, isVocab, trainVocab } from "./tokenizer.ts";
 import { type Value, deepEqual, display, isVec, typeOf } from "./value.ts";
 
 export const RANGE_CAP = 100_000;
@@ -249,6 +251,50 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
     const bound = expectInt(args[0], "roll()");
     if (bound <= 0) throw new Error("roll() bound must be positive");
     return Math.floor(Math.random() * bound);
+  });
+
+  def("trainVocab", null, (args) => {
+    expectArity("trainVocab", args, 2);
+    return trainVocab(expectText(args[0], "trainVocab()"), expectInt(args[1], "trainVocab()"));
+  });
+
+  def("encode", null, (args) => {
+    expectArity("encode", args, 2);
+    if (!isVocab(args[0])) throw new Error("encode() expects a vocab");
+    return encode(args[0], expectText(args[1], "encode()"));
+  });
+
+  def("decode", null, (args) => {
+    expectArity("decode", args, 2);
+    if (!isVocab(args[0])) throw new Error("decode() expects a vocab");
+    if (!Array.isArray(args[1])) throw new Error("decode() expects a list of token ids");
+    const ids: number[] = [];
+    for (const item of args[1]) {
+      if (typeof item !== "number" || !Number.isInteger(item)) throw new Error("decode() expects integer token ids");
+      ids.push(item);
+    }
+    return decode(args[0], ids);
+  });
+
+  def("initModel", null, (args) => {
+    expectArity("initModel", args, 2);
+    const dim = expectInt(args[1], "initModel()");
+    if (isVocab(args[0])) return modelFrom(args[0], dim);
+    if (typeof args[0] === "number") return modelFrom(expectInt(args[0], "initModel()"), dim);
+    throw new Error("initModel() expects a vocab or a size");
+  });
+
+  def("step", null, (args) => {
+    if (args.length < 2 || args.length > 3) throw new Error("step() expects 2 to 3 argument(s)");
+    if (!isProfile(args[0])) throw new Error("step() expects a profile");
+    if (!Array.isArray(args[1])) throw new Error("step() expects a list of token ids");
+    const ids: number[] = [];
+    for (const item of args[1]) {
+      if (typeof item !== "number" || !Number.isInteger(item)) throw new Error("step() expects integer token ids");
+      ids.push(item);
+    }
+    const lr = args.length === 3 ? expectNumber(args[2], "step()") : 0.2;
+    return step(args[0], ids, lr);
   });
 
   installKernels((name, call) => def(name, null, call));
