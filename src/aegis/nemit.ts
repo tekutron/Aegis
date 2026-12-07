@@ -7,16 +7,19 @@ import { parse } from "./parser.ts";
 // check in front of it, so the hot path is the same shape as the hand-written
 // kernels. Anything this file cannot lower returns null and the JS engine runs.
 
-type K = "num" | "bool" | "str" | "f64" | "f32" | "i32";
+type K = "num" | "bool" | "str" | "f64" | "f32" | "i32" | "fn";
 
 type FnInfo = {
   name: string;
   params: string[];
   body: Stmt[];
   paramK: K[];
+  paramArity: number[];
   ret: K | "void";
   line: number;
   col: number;
+  lam: boolean;
+  lamId: number;
 };
 
 let nativeWhy = "";
@@ -72,9 +75,12 @@ export function emitNativeSeed(source: string): string | null {
       params: stmt.params,
       body: stmt.body,
       paramK: stmt.params.map(() => "num"),
+      paramArity: stmt.params.map(() => -1),
       ret: "void",
       line: stmt.line,
       col: stmt.col,
+      lam: false,
+      lamId: 0,
     });
   }
   const comp = new Compiler(fns, limits, permits);
@@ -98,6 +104,10 @@ class Compiler {
   private fns: Map<string, FnInfo>;
   private limits: Limits;
   private permits: Set<string>;
+  private lams = new Map<Expr, FnInfo>();
+  private lamCount = 0;
+  private arities = new Map<string, number>();
+  private pass = 0;
 
   constructor(fns: Map<string, FnInfo>, limits: Limits, permits: Set<string>) {
     this.fns = fns;
@@ -107,13 +117,18 @@ class Compiler {
 
   infer(stmts: Stmt[]): boolean {
     for (let pass = 0; pass < 8 && !this.bad; pass++) {
+      this.pass = pass;
       this.walkStmts(stmts, new Map(), null);
       for (const fn of this.fns.values()) {
         const scope = new Map<string, K>();
-        fn.params.forEach((name, i) => scope.set(name, fn.paramK[i]));
+        fn.params.forEach((name, i) => {
+          scope.set(name, fn.paramK[i]);
+          if (fn.paramArity[i] >= 0) this.noteArity(fn, name, false, fn.paramArity[i]);
+        });
         this.walkStmts(fn.body, scope, fn);
       }
     }
+    this.checkLams();
     return !this.bad;
   }
 
@@ -148,6 +163,7 @@ class Compiler {
         const k = this.walkExpr(stmt.expr, scope, fn);
         if (!k) return;
         this.setK(scope, stmt.name, k, top);
+        if (k === "fn") this.noteFnArity(stmt.name, stmt.expr, scope, fn, top);
         const sym = this.exprSymLen(stmt.expr, scope);
         if (sym) this.symLen.set(stmt.name, sym);
         return;
@@ -158,6 +174,7 @@ class Compiler {
         const cur = this.look(scope, stmt.name);
         if (cur && cur !== k) this.fail();
         else if (!cur) this.setK(scope, stmt.name, k, !scope.has(stmt.name) && this.globals.has(stmt.name));
+        if (k === "fn") this.noteFnArity(stmt.name, stmt.expr, scope, fn, !scope.has(stmt.name) && (top || this.globals.has(stmt.name)));
         return;
       }
       case "say":
@@ -258,6 +275,10 @@ class Compiler {
       }
       case "call":
         return this.walkCall(expr, scope, fn);
+      case "fn": {
+        const info = this.liftLam(expr, scope);
+        return info ? "fn" : null;
+      }
       default:
         this.fail();
         return null;
@@ -265,6 +286,7 @@ class Compiler {
   }
 
   private walkCall(expr: Extract<Expr, { type: "call" }>, scope: Map<string, K>, fn: FnInfo | null): K | null {
+    if (this.isFnVal(expr.callee, scope)) return this.walkLamCall(expr, scope, fn);
     if (expr.callee.type !== "ident") {
       this.fail();
       return null;
@@ -325,6 +347,8 @@ class Compiler {
     }
     const info = this.fns.get(name);
     if (!info) {
+      for (const arg of expr.args) this.walkExpr(arg, scope, fn);
+      if (this.pass < 7 && scope.has(name)) return "num";
       this.fail();
       return null;
     }
@@ -338,8 +362,171 @@ class Compiler {
       const prev = info.paramK[i];
       if (prev === "num" && k !== "num") info.paramK[i] = k;
       else if (prev !== "num" && k !== "num" && prev !== k) this.fail();
+      if (k === "fn") {
+        const ar = this.fnValArity(arg, fn);
+        if (ar === null) {
+          if (this.pass === 7) this.fail();
+        } else if (info.paramArity[i] < 0) info.paramArity[i] = ar;
+        else if (info.paramArity[i] !== ar) this.fail();
+      }
     });
     return info.ret === "void" ? "num" : info.ret;
+  }
+
+  private walkLamCall(expr: Extract<Expr, { type: "call" }>, scope: Map<string, K>, fn: FnInfo | null): K | null {
+    this.walkExpr(expr.callee, scope, fn);
+    const ar = this.fnValArity(expr.callee, fn);
+    if (ar === null) {
+      if (this.pass === 7) this.fail();
+    } else if (ar !== expr.args.length) this.fail();
+    for (const arg of expr.args) {
+      const k = this.walkExpr(arg, scope, fn);
+      if (k && k !== "num") this.fail();
+    }
+    return "num";
+  }
+
+  private noteFnArity(name: string, expr: Expr, scope: Map<string, K>, fn: FnInfo | null, top: boolean) {
+    void scope;
+    const ar = this.fnValArity(expr, fn);
+    if (ar === null) {
+      if (this.pass === 7) this.fail();
+      return;
+    }
+    this.noteArity(fn, name, top, ar);
+  }
+
+  private noteArity(fn: FnInfo | null, name: string, top: boolean, arity: number) {
+    const key = !fn || top ? `g:${name}` : `${fn.name}:${name}`;
+    const prev = this.arities.get(key);
+    if (prev !== undefined && prev !== arity) this.fail();
+    this.arities.set(key, arity);
+  }
+
+  private arity(fn: FnInfo | null, name: string): number | null {
+    if (fn) {
+      const local = this.arities.get(`${fn.name}:${name}`);
+      if (local !== undefined) return local;
+      const i = fn.params.indexOf(name);
+      if (i >= 0 && fn.paramArity[i] >= 0) return fn.paramArity[i];
+    }
+    const g = this.arities.get(`g:${name}`);
+    return g === undefined ? null : g;
+  }
+
+  private fnValArity(expr: Expr, fn: FnInfo | null): number | null {
+    if (expr.type === "fn") return this.lams.get(expr)?.params.length ?? null;
+    if (expr.type === "ident") return this.arity(fn, expr.name);
+    return null;
+  }
+
+  private isFnVal(expr: Expr, scope: Map<string, K>): boolean {
+    if (expr.type === "fn") return true;
+    if (expr.type === "ident") return scope.get(expr.name) === "fn" || this.globals.get(expr.name) === "fn";
+    return false;
+  }
+
+  private liftLam(expr: Extract<Expr, { type: "fn" }>, outer: Map<string, K>): FnInfo | null {
+    if (expr.params.length > 4) {
+      this.fail();
+      return null;
+    }
+    if (this.captures(expr, outer)) {
+      this.fail();
+      return null;
+    }
+    const known = this.lams.get(expr);
+    if (known) return known;
+    this.lamCount += 1;
+    const info: FnInfo = {
+      name: `lam${this.lamCount}`,
+      params: expr.params,
+      body: expr.body,
+      paramK: expr.params.map(() => "num"),
+      paramArity: expr.params.map(() => -1),
+      ret: "void",
+      line: expr.line,
+      col: expr.col,
+      lam: true,
+      lamId: this.lamCount,
+    };
+    this.lams.set(expr, info);
+    this.fns.set(info.name, info);
+    return info;
+  }
+
+  private captures(expr: Extract<Expr, { type: "fn" }>, outer: Map<string, K>): boolean {
+    const bound = new Set<string>(expr.params);
+    return expr.body.some((stmt) => this.captureStmt(stmt, bound, outer));
+  }
+
+  private captureStmt(stmt: Stmt, bound: Set<string>, outer: Map<string, K>): boolean {
+    switch (stmt.type) {
+      case "let":
+        if (this.captureExpr(stmt.expr, bound, outer)) return true;
+        bound.add(stmt.name);
+        return false;
+      case "assign":
+        if (!bound.has(stmt.name) && outer.has(stmt.name) && !this.globals.has(stmt.name)) return true;
+        return this.captureExpr(stmt.expr, bound, outer);
+      case "say":
+      case "expr":
+        return this.captureExpr(stmt.expr, bound, outer);
+      case "return":
+        return stmt.expr ? this.captureExpr(stmt.expr, bound, outer) : false;
+      case "guard":
+        return this.captureExpr(stmt.expr, bound, outer);
+      case "if":
+        if (this.captureExpr(stmt.cond, bound, outer)) return true;
+        if (stmt.then.some((s) => this.captureStmt(s, new Set(bound), outer))) return true;
+        return stmt.else ? stmt.else.some((s) => this.captureStmt(s, new Set(bound), outer)) : false;
+      case "while":
+        if (this.captureExpr(stmt.cond, bound, outer)) return true;
+        return stmt.body.some((s) => this.captureStmt(s, new Set(bound), outer));
+      case "for":
+        if (this.captureExpr(stmt.expr, bound, outer)) return true;
+        const next = new Set(bound);
+        next.add(stmt.name);
+        return stmt.body.some((s) => this.captureStmt(s, next, outer));
+      case "block":
+        return stmt.body.some((s) => this.captureStmt(s, new Set(bound), outer));
+      case "indexAssign":
+        return this.captureExpr(stmt.target, bound, outer) || this.captureExpr(stmt.index, bound, outer) || this.captureExpr(stmt.expr, bound, outer);
+      default:
+        return false;
+    }
+  }
+
+  private captureExpr(expr: Expr, bound: Set<string>, outer: Map<string, K>): boolean {
+    switch (expr.type) {
+      case "ident":
+        if (bound.has(expr.name) || this.globals.has(expr.name)) return false;
+        if (this.fns.has(expr.name) && !this.fns.get(expr.name)?.lam) return false;
+        return outer.has(expr.name);
+      case "unary":
+        return this.captureExpr(expr.expr, bound, outer);
+      case "binary":
+        return this.captureExpr(expr.left, bound, outer) || this.captureExpr(expr.right, bound, outer);
+      case "index":
+        return this.captureExpr(expr.target, bound, outer) || this.captureExpr(expr.index, bound, outer);
+      case "call":
+        return this.captureExpr(expr.callee, bound, outer) || expr.args.some((arg) => this.captureExpr(arg, bound, outer));
+      case "fn": {
+        const inner = new Set(bound);
+        for (const name of expr.params) inner.add(name);
+        return expr.body.some((stmt) => this.captureStmt(stmt, inner, outer));
+      }
+      default:
+        return false;
+    }
+  }
+
+  private checkLams() {
+    for (const fn of this.fns.values()) {
+      if (!fn.lam) continue;
+      if (fn.paramK.some((k) => k !== "num")) this.fail();
+      if (fn.ret !== "void" && fn.ret !== "num") this.fail();
+    }
   }
 
   private zerosKind(expr: Extract<Expr, { type: "call" }>): K {
@@ -359,12 +546,24 @@ class Compiler {
     parts.push(globals.join("\n"));
     const decls: string[] = [];
     const bodies: string[] = [];
+    const lams = [...this.fns.values()].filter((fn) => fn.lam).sort((a, b) => a.lamId - b.lamId);
     for (const fn of this.fns.values()) {
       const sig = this.fnSig(fn);
       decls.push(`${sig};`);
       bodies.push(this.emitFn(fn));
     }
     parts.push(decls.join("\n"));
+    if (lams.length) {
+      const wraps = lams.map((fn) => {
+        const args = fn.params.map((_, i) => `a${i}`).join(", ");
+        const call = `${this.fnNameC(fn)}(${args})`;
+        const body = fn.ret === "void" ? `${call}; return 0;` : `return ${call};`;
+        return `static double aegis_wrap_${fn.lamId}(double a0, double a1, double a2, double a3) { ${body} }`;
+      });
+      const table = `static double (*aegis_lams[])(double, double, double, double) = { 0, ${lams.map((fn) => `aegis_wrap_${fn.lamId}`).join(", ")} };`;
+      parts.push(wraps.join("\n"));
+      parts.push(table);
+    }
     parts.push(bodies.join("\n"));
     parts.push("int main(int argc, char **argv) {");
     parts.push("  aegis_boot(argc, argv);");
@@ -377,7 +576,7 @@ class Compiler {
 
   private fnSig(fn: FnInfo): string {
     const args = fn.params.map((name, i) => `${this.ctype(fn.paramK[i])} ${this.v(name)}`).join(", ");
-    return `static ${fn.ret === "void" ? "void" : this.ctype(fn.ret)} ${this.f(fn.name)}(${args})`;
+    return `static ${fn.ret === "void" ? "void" : this.ctype(fn.ret)} ${this.fnNameC(fn)}(${args})`;
   }
 
   private emitFn(fn: FnInfo): string {
@@ -526,6 +725,10 @@ ${pad}}`;
         return this.emitLoad(expr, scope, fn);
       case "call":
         return this.emitCall(expr, scope, fn);
+      case "fn": {
+        const info = this.lams.get(expr);
+        return info ? `${info.lamId}.0` : "0";
+      }
       default:
         return "0";
     }
@@ -568,6 +771,10 @@ ${pad}}`;
   }
 
   private emitCall(expr: Extract<Expr, { type: "call" }>, scope: Map<string, K>, fn: FnInfo | null): string {
+    if (this.isFnVal(expr.callee, scope)) {
+      const args = [0, 1, 2, 3].map((i) => (expr.args[i] ? this.emitNum(expr.args[i], scope, fn) : "0")).join(", ");
+      return `aegis_lams[(int)(${this.emitExpr(expr.callee, scope, fn)})](${args})`;
+    }
     if (expr.callee.type !== "ident") return "0";
     const name = expr.callee.name;
     if (name === "len") {
@@ -644,7 +851,7 @@ ${pad}}`;
   private truth(expr: Expr, scope: Map<string, K>, fn: FnInfo | null): string {
     const k = this.ty(expr, scope);
     const v = this.emitExpr(expr, scope, fn);
-    if (k === "bool" || k === "num") return `(${v})`;
+    if (k === "bool" || k === "num" || k === "fn") return `(${v})`;
     if (k === "str") return `(${v}.n != 0)`;
     return `(${v}.n != 0)`;
   }
@@ -673,7 +880,10 @@ ${pad}}`;
       case "index":
         if (expr.target.type === "ident" && this.ty(expr.target, scope) === "str") return "str";
         return "num";
+      case "fn":
+        return "fn";
       case "call":
+        if (this.isFnVal(expr.callee, scope)) return "num";
         if (expr.callee.type === "ident") {
           if (expr.callee.name === "len") return "num";
           if (expr.callee.name === "zeros") return this.zerosKind(expr);
@@ -830,6 +1040,11 @@ ${pad}}`;
     if (k === "str") return "Astr";
     if (k === "bool") return "int";
     return "double";
+  }
+
+  private fnNameC(fn: FnInfo): string {
+    if (fn.lam) return `aegis_lam_${fn.lamId}`;
+    return this.f(fn.name);
   }
 
   private v(name: string): string {
