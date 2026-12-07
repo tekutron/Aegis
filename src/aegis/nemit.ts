@@ -19,9 +19,31 @@ type FnInfo = {
   col: number;
 };
 
-const BUILTINS = new Set(["len", "zeros", "ints", "bytes", "readFile"]);
+let nativeWhy = "";
+
+export function nativeLoweringError(): string {
+  return nativeWhy;
+}
+
+const BUILTINS = new Set([
+  "len",
+  "zeros",
+  "ints",
+  "bytes",
+  "readFile",
+  "alloc",
+  "buf",
+  "grad",
+  "mark",
+  "rewind",
+  "bind",
+  "saveBundle",
+  "loadBundle",
+  "clock",
+]);
 
 export function emitNative(source: string): string | null {
+  nativeWhy = "";
   const stmts = parse(source);
   const limits = freshLimits();
   const seen = new Set<string>();
@@ -56,7 +78,10 @@ class Compiler {
   private bad = false;
   private why = "";
   private fail(msg?: string) {
-    if (!this.bad) this.why = msg ?? new Error().stack?.split("\n").slice(2, 5).join(" | ") ?? "bad";
+    if (!this.bad) {
+      this.why = msg ?? new Error().stack?.split("\n").slice(2, 5).join(" | ") ?? "bad";
+      nativeWhy = this.why;
+    }
     this.bad = true;
   }
 
@@ -264,6 +289,18 @@ class Compiler {
       if (expr.args[0]) this.walkExpr(expr.args[0], scope, fn);
       return "str";
     }
+    if (name === "alloc" || name === "mark" || name === "rewind" || name === "clock") {
+      for (const arg of expr.args) this.walkExpr(arg, scope, fn);
+      return "num";
+    }
+    if (name === "buf" || name === "grad") {
+      if (expr.args[0]) this.walkExpr(expr.args[0], scope, fn);
+      return "f32";
+    }
+    if (name === "bind" || name === "saveBundle" || name === "loadBundle") {
+      for (const arg of expr.args) this.walkExpr(arg, scope, fn);
+      return "num";
+    }
     const info = this.fns.get(name);
     if (!info) {
       this.fail();
@@ -404,7 +441,7 @@ class Compiler {
     if (hiKey) this.loopHi.set(stmt.name, hiKey);
     const parallel =
       fn !== null &&
-      (fn.name === "gemm" || fn.name === "gemm_at" || fn.name === "gemm_ta") &&
+      (fn.name === "gemm" || fn.name === "gemm_at" || fn.name === "gemm_ta" || fn.name === "gemm_add" || fn.name === "gemm_at_add" || fn.name === "gemm_ta_add") &&
       this.loopDepth === 0;
     this.loopDepth += 1;
     const body = this.emitBody(stmt.body, child, fn, indent + 2);
@@ -533,6 +570,15 @@ ${pad}}`;
     }
     if (name === "abs") return `fabs(${this.emitNum(expr.args[0], scope, fn)})`;
     if (name === "chr") return `aegis_chr((int)(${this.emitNum(expr.args[0], scope, fn)}))`;
+    if (name === "alloc") return `aegis_pool_alloc(${this.emitNum(expr.args[0], scope, fn)})`;
+    if (name === "buf") return `aegis_pool_buf(${this.emitNum(expr.args[0], scope, fn)})`;
+    if (name === "grad") return `aegis_pool_grad(${this.emitNum(expr.args[0], scope, fn)})`;
+    if (name === "mark") return `aegis_pool_mark()`;
+    if (name === "rewind") return `aegis_pool_rewind()`;
+    if (name === "bind") return `aegis_pool_bind(${this.emitNum(expr.args[0], scope, fn)}, ${this.emitExpr(expr.args[1], scope, fn)}, ${expr.line}, ${expr.col})`;
+    if (name === "saveBundle") return `aegis_pool_save(${this.emitExpr(expr.args[0], scope, fn)}, ${expr.line}, ${expr.col})`;
+    if (name === "loadBundle") return `aegis_pool_load(${this.emitExpr(expr.args[0], scope, fn)}, ${expr.line}, ${expr.col})`;
+    if (name === "clock") return `aegis_millis(${expr.line}, ${expr.col})`;
     const info = this.fns.get(name);
     if (!info) return "0";
     const args = expr.args.map((arg) => this.emitExpr(arg, scope, fn)).join(", ");
@@ -603,6 +649,9 @@ ${pad}}`;
           if (expr.callee.name === "readFile") return "str";
           if (expr.callee.name === "exp" || expr.callee.name === "log" || expr.callee.name === "sqrt" || expr.callee.name === "tanh" || expr.callee.name === "abs") return "num";
           if (expr.callee.name === "chr") return "str";
+          if (expr.callee.name === "buf" || expr.callee.name === "grad") return "f32";
+          if (expr.callee.name === "alloc" || expr.callee.name === "mark" || expr.callee.name === "rewind" || expr.callee.name === "clock") return "num";
+          if (expr.callee.name === "bind" || expr.callee.name === "saveBundle" || expr.callee.name === "loadBundle") return "num";
           const info = this.fns.get(expr.callee.name);
           if (info && info.ret !== "void") return info.ret;
         }
@@ -761,15 +810,18 @@ ${pad}}`;
 
   private prelude(): string {
     const files = this.permits.has("files") ? 1 : 0;
-    return `#include <math.h>
+    const clock = this.permits.has("clock") ? 1 : 0;
+    return `#define _POSIX_C_SOURCE 200809L
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <time.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-${preludeRuntime(this.limits, files)}`;
+${preludeRuntime(this.limits, files, clock)}`;
   }
 }
 
@@ -791,7 +843,7 @@ function cString(value: string): string {
   return out + '"';
 }
 
-function preludeRuntime(limits: Limits, files: number): string {
+function preludeRuntime(limits: Limits, files: number, clock: number): string {
   return `
 typedef struct { double *d; int n; } Af64;
 typedef struct { float *d; int n; } Af32;
@@ -802,6 +854,7 @@ static int aegis_budget = ${limits.steps};
 static int aegis_lines;
 static int aegis_depth;
 static int aegis_files = ${files};
+static int aegis_clock_ok = ${clock};
 static char aegis_root[4096];
 static int aegis_max_bytes;
 static int aegis_have_root;
@@ -843,9 +896,10 @@ static void aegis_say_num(double v) {
   aegis_say_line();
   if (isfinite(v) && v == trunc(v) && fabs(v) < 1e15) printf("%.0f\\n", v);
   else printf("%.12g\\n", v);
+  fflush(stdout);
 }
-static void aegis_say_bool(int v) { aegis_say_line(); printf("%s\\n", v ? "true" : "false"); }
-static void aegis_say_str(Astr s) { aegis_say_line(); fwrite(s.d, 1, (size_t)s.n, stdout); fputc('\\n', stdout); }
+static void aegis_say_bool(int v) { aegis_say_line(); printf("%s\\n", v ? "true" : "false"); fflush(stdout); }
+static void aegis_say_str(Astr s) { aegis_say_line(); fwrite(s.d, 1, (size_t)s.n, stdout); fputc('\\n', stdout); fflush(stdout); }
 static double aegis_add(double a, double b) {
   double s = a + b;
   if (a == trunc(a) && b == trunc(b) && (s > 9007199254740991.0 || s < -9007199254740991.0)) aegis_fail_at("integer overflow", 1, 1);
@@ -937,6 +991,200 @@ static Astr aegis_read(Astr path, int line, int col) {
   Astr a; a.n = (int)sz; a.owned = 1; a.d = (char *)aegis_alloc((size_t)a.n + 1, 1);
   if (a.n && fread(a.d, 1, (size_t)a.n, f) != (size_t)a.n) aegis_fail_at("not a file", line, col);
   a.d[a.n] = 0; fclose(f); return a;
+}
+static double aegis_millis(int line, int col) {
+  if (!aegis_clock_ok) aegis_fail_at("clock() is sealed — add 'permit clock'", line, col);
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+#define AEGIS_POOL 384
+static Af32 aegis_pv[AEGIS_POOL];
+static Af32 aegis_pg[AEGIS_POOL];
+static int aegis_pn;
+static int aegis_pm;
+static int aegis_ph;
+static char aegis_pname[AEGIS_POOL][32];
+static int aegis_pnamed[AEGIS_POOL];
+static double aegis_pool_alloc(double n) {
+  int len = (int)n;
+  if (len < 0) aegis_fail_at("tensor is over the element cap", 1, 1);
+  if (aegis_pn < aegis_ph && aegis_pv[aegis_pn].n == len) {
+    int id = aegis_pn++;
+    memset(aegis_pg[id].d, 0, (size_t)len * sizeof(float));
+    return id;
+  }
+  if (aegis_pn >= AEGIS_POOL) aegis_fail_at("tape pool is full", 1, 1);
+  if (aegis_pn < aegis_ph) {
+    free(aegis_pv[aegis_pn].d);
+    free(aegis_pg[aegis_pn].d);
+  }
+  int id = aegis_pn++;
+  if (id >= aegis_ph) aegis_ph = id + 1;
+  aegis_pv[id] = aegis_f32_alloc(len);
+  aegis_pg[id] = aegis_f32_alloc(len);
+  aegis_pnamed[id] = 0;
+  return id;
+}
+static Af32 aegis_pool_buf(double id) {
+  int i = (int)id;
+  if (i < 0 || i >= aegis_pn) aegis_fail_at("tensor id out of range", 1, 1);
+  return aegis_pv[i];
+}
+static Af32 aegis_pool_grad(double id) {
+  int i = (int)id;
+  if (i < 0 || i >= aegis_pn) aegis_fail_at("tensor id out of range", 1, 1);
+  return aegis_pg[i];
+}
+static double aegis_pool_mark(void) { aegis_pm = aegis_pn; return 0; }
+static double aegis_pool_rewind(void) { aegis_pn = aegis_pm; return 0; }
+static int aegis_resolve(const char *user, char *out, int outlen, int line, int col) {
+  if (!aegis_files) aegis_fail_at("saveBundle() is sealed — add 'permit files'", line, col);
+  if (!aegis_have_root) aegis_fail_at("files are sealed by the host", line, col);
+  if (!user[0] || user[0] == '/' || strstr(user, "..")) aegis_fail_at("path escapes the file root", line, col);
+  char joined[8192];
+  snprintf(joined, sizeof joined, "%s/%s", aegis_root, user);
+  char resolved[4096];
+  if (realpath(joined, resolved)) {
+    if (!aegis_under(resolved)) aegis_fail_at("path escapes the file root", line, col);
+    snprintf(out, outlen, "%s", resolved);
+    return 0;
+  }
+  char parent[8192];
+  snprintf(parent, sizeof parent, "%s", joined);
+  char *slash = strrchr(parent, '/');
+  if (!slash || slash == parent) aegis_fail_at("path rejected", line, col);
+  char base[256];
+  snprintf(base, sizeof base, "%s", slash + 1);
+  *slash = 0;
+  if (!realpath(parent, resolved) || !aegis_under(resolved)) aegis_fail_at("path escapes the file root", line, col);
+  snprintf(out, outlen, "%s/%s", resolved, base);
+  return 0;
+}
+static void aegis_put_u16(unsigned char *p, unsigned v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
+static void aegis_put_u32(unsigned char *p, unsigned v) {
+  p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24);
+}
+static unsigned aegis_get_u16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
+static unsigned aegis_get_u32(const unsigned char *p) {
+  return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+static double aegis_pool_bind(double id, Astr name, int line, int col) {
+  int i = (int)id;
+  if (i < 0 || i >= aegis_pn) aegis_fail_at("tensor id out of range", line, col);
+  if (name.n < 1 || name.n > 31) aegis_fail_at("tensor name is invalid", line, col);
+  memcpy(aegis_pname[i], name.d, (size_t)name.n);
+  aegis_pname[i][name.n] = 0;
+  aegis_pnamed[i] = 1;
+  return 0;
+}
+static double aegis_pool_save(Astr path, int line, int col) {
+  char user[4097];
+  if (path.n <= 0 || path.n > 4096) aegis_fail_at("path rejected", line, col);
+  for (int i = 0; i < path.n; i++) if (path.d[i] == 0) aegis_fail_at("path rejected", line, col);
+  memcpy(user, path.d, (size_t)path.n); user[path.n] = 0;
+  char full[8192];
+  aegis_resolve(user, full, (int)sizeof full, line, col);
+  int count = 0;
+  for (int i = 0; i < aegis_pm; i++) if (aegis_pnamed[i]) count++;
+  if (count < 1 || count > 64) aegis_fail_at("bundle must hold 1 to 64 tensors", line, col);
+  size_t cap = 4096;
+  unsigned char *buf = (unsigned char *)malloc(cap);
+  if (!buf) aegis_fail_at("out of memory", line, col);
+  memset(buf, 0, cap);
+  size_t used = 12;
+  buf[0] = 'A'; buf[1] = 'G'; buf[2] = 'W'; buf[3] = 'T';
+  aegis_put_u32(buf + 4, 1);
+  aegis_put_u32(buf + 8, (unsigned)count);
+  for (int i = 0; i < aegis_pm; i++) {
+    if (!aegis_pnamed[i]) continue;
+    size_t nl = strlen(aegis_pname[i]);
+    size_t header = 2 + nl + 2 + 4;
+    size_t start = (used + header + 7u) & ~7u;
+    size_t nbytes = (size_t)aegis_pv[i].n * 4u;
+    size_t need = start + nbytes;
+    if (need > cap) {
+      size_t old = cap;
+      while (cap < need) cap *= 2;
+      unsigned char *nbuf = (unsigned char *)realloc(buf, cap);
+      if (!nbuf) aegis_fail_at("out of memory", line, col);
+      buf = nbuf;
+      memset(buf + old, 0, cap - old);
+    }
+    aegis_put_u16(buf + used, (unsigned)nl);
+    memcpy(buf + used + 2, aegis_pname[i], nl);
+    size_t c = used + 2 + nl;
+    buf[c] = 1;
+    buf[c + 1] = 1;
+    aegis_put_u32(buf + c + 2, (unsigned)aegis_pv[i].n);
+    if (start > c + 6) memset(buf + c + 6, 0, start - (c + 6));
+    memcpy(buf + start, aegis_pv[i].d, nbytes);
+    used = need;
+  }
+  FILE *f = fopen(full, "wb");
+  if (!f) aegis_fail_at("not a file", line, col);
+  if (fwrite(buf, 1, used, f) != used) aegis_fail_at("not a file", line, col);
+  fclose(f);
+  free(buf);
+  return 0;
+}
+static int aegis_find_name(const char *name) {
+  for (int i = 0; i < aegis_pm; i++) if (aegis_pnamed[i] && strcmp(aegis_pname[i], name) == 0) return i;
+  return -1;
+}
+static double aegis_pool_load(Astr path, int line, int col) {
+  char user[4097];
+  if (path.n <= 0 || path.n > 4096) aegis_fail_at("path rejected", line, col);
+  for (int i = 0; i < path.n; i++) if (path.d[i] == 0) aegis_fail_at("path rejected", line, col);
+  memcpy(user, path.d, (size_t)path.n); user[path.n] = 0;
+  char full[8192];
+  aegis_resolve(user, full, (int)sizeof full, line, col);
+  FILE *f = fopen(full, "rb");
+  if (!f) aegis_fail_at("not a file", line, col);
+  if (fseek(f, 0, SEEK_END) != 0) aegis_fail_at("checkpoint is truncated", line, col);
+  long sz = ftell(f);
+  if (sz < 12 || sz > aegis_max_bytes) aegis_fail_at("checkpoint is truncated", line, col);
+  rewind(f);
+  unsigned char *buf = (unsigned char *)malloc((size_t)sz);
+  if (!buf) aegis_fail_at("out of memory", line, col);
+  if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) aegis_fail_at("checkpoint is truncated", line, col);
+  fclose(f);
+  if (buf[0] != 'A' || buf[1] != 'G' || buf[2] != 'W' || buf[3] != 'T') aegis_fail_at("checkpoint magic does not match", line, col);
+  if (aegis_get_u32(buf + 4) != 1) aegis_fail_at("checkpoint version is not supported", line, col);
+  unsigned count = aegis_get_u32(buf + 8);
+  int named = 0;
+  int matched = 0;
+  for (int i = 0; i < aegis_pm; i++) if (aegis_pnamed[i]) named++;
+  size_t cursor = 12;
+  for (unsigned n = 0; n < count; n++) {
+    if (cursor + 2 > (size_t)sz) aegis_fail_at("checkpoint is truncated", line, col);
+    unsigned nl = aegis_get_u16(buf + cursor);
+    cursor += 2;
+    if (nl < 1 || nl > 31 || cursor + nl + 2 > (size_t)sz) aegis_fail_at("checkpoint name is invalid", line, col);
+    char name[32];
+    memcpy(name, buf + cursor, nl); name[nl] = 0;
+    cursor += nl;
+    unsigned code = buf[cursor];
+    unsigned rank = buf[cursor + 1];
+    cursor += 2;
+    if (code != 1 || rank != 1) aegis_fail_at("checkpoint tensor header is invalid", line, col);
+    if (cursor + 4 > (size_t)sz) aegis_fail_at("checkpoint is truncated", line, col);
+    unsigned dim = aegis_get_u32(buf + cursor);
+    cursor += 4;
+    size_t start = (cursor + 7u) & ~7u;
+    size_t nbytes = (size_t)dim * 4u;
+    if (start + nbytes > (size_t)sz) aegis_fail_at("checkpoint is truncated", line, col);
+    int id = aegis_find_name(name);
+    if (id >= 0) {
+      if ((unsigned)aegis_pv[id].n != dim) aegis_fail_at("checkpoint shape is invalid", line, col);
+      memcpy(aegis_pv[id].d, buf + start, nbytes);
+      matched++;
+    }
+    cursor = start + nbytes;
+  }
+  free(buf);
+  if (matched != named) aegis_fail_at("checkpoint is missing a tensor", line, col);
+  return 0;
 }
 `;
 }

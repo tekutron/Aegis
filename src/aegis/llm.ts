@@ -1,5 +1,5 @@
-// A causal transformer, its backward, AdamW, byte-pair encoding, and sampling,
-// written in Aegis so the native backend lowers the loops to C.
+// A one-block causal transformer with a hand-written backward, kept as the
+// speed baseline. The general tape and the stacked trainer live in autograd.ts.
 
 export const TRAIN_SOURCE = `
 permit files
