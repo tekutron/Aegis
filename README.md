@@ -52,7 +52,7 @@ A vector literal compiles to one template and is copied when it runs, so a later
 
 A transformer step is `attention`, then `rmsnorm`, then a `gelu` layer, then `matmul`. Those kernels exist. A tokenizer, a training loop, a weight file, and a GPU do not. The studio example named Model is one attention step on two tokens, which is the shape, not a language model.
 
-The same loops are in [src/aegis/port/numeric.c](src/aegis/port/numeric.c). That file is the portable core: compile it with any C compiler, and a wasm or CUDA port starts there instead of in the JavaScript host. Scalar programs also lower to C through the port emitter (`emitC`), so a `for` over `range` can be built as a native binary. The browser run is still JavaScript, because that is the machine the studio has. When a counted loop cannot overflow a safe integer, the compiler emits a raw add and the check stays on the path that can.
+The same loops are in [src/aegis/port/numeric.c](src/aegis/port/numeric.c). That file is the portable core: compile it with any C compiler, and a GPU port starts there instead of in the JavaScript host. In this engine, `dot` and `matmul` run on a WebAssembly port of those loops when the machine has one, and on the same JavaScript loops when it does not. `silu` is the activation beside `gelu`. Scalar programs also lower to C through the port emitter (`emitC`), so a `for` over `range` can be built as a native binary. The rest of a program still runs as JavaScript, because that is the machine the studio has. When a counted loop cannot overflow a safe integer, the compiler emits a raw add and the check stays on the path that can.
 
 ```aegis
 let q = [vec [1, 0], vec [0, 1]]

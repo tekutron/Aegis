@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { emitC } from "./cemit.ts";
 import { runAegis } from "./index.ts";
+import { jsPort, wasmPort } from "./machine.ts";
 
 function run(source: string) {
   return runAegis(source);
@@ -309,6 +310,18 @@ say sumTo(1000)
     execFileSync("gcc", ["-O2", "-o", bin, file, "-lm"], { stdio: "pipe" });
     const out = execFileSync(bin, { encoding: "utf8" });
     assert.equal(out.trim(), "499500");
+  });
+
+  it("multiplies matrices on the wasm port", () => {
+    assert.ok(wasmPort);
+    const left = [new Float64Array([1, 2]), new Float64Array([3, 4])];
+    const right = [new Float64Array([5, 6]), new Float64Array([7, 8])];
+    const got = wasmPort.gemm(left, right).map((row) => [...row]);
+    const want = jsPort.gemm(left, right).map((row) => [...row]);
+    assert.deepEqual(got, want);
+    const result = run(`say silu(1)`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(result.lines[0], "0.73105857863");
   });
 });
 

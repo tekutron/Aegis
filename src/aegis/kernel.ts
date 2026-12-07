@@ -1,4 +1,5 @@
 import { freshVec, isVec, type Value, type Vec } from "./value.ts";
+import { port } from "./machine.ts";
 
 function expectVec(value: Value, name: string): Vec {
   if (!isVec(value)) throw new Error(`${name} expects a vector`);
@@ -27,11 +28,7 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     const left = expectVec(args[0], "dot()");
     const right = expectVec(args[1], "dot()");
     same(left, right, "dot()");
-    let sum = 0;
-    const a = left.data;
-    const b = right.data;
-    for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
-    return sum;
+    return port().dot(left.data, right.data);
   });
 
   def("norm", (args) => {
@@ -131,18 +128,11 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     for (const row of b) {
       if (row.data.length !== p) throw new Error("matmul() rows differ in length");
     }
-    const out: Vec[] = [];
-    for (let i = 0; i < a.length; i++) {
-      const data = new Float64Array(p);
-      const ai = a[i].data;
-      for (let j = 0; j < p; j++) {
-        let sum = 0;
-        for (let k = 0; k < n; k++) sum += ai[k] * b[k].data[j];
-        data[j] = sum;
-      }
-      out.push(freshVec(data));
-    }
-    return out;
+    const product = port().gemm(
+      a.map((row) => row.data),
+      b.map((row) => row.data),
+    );
+    return product.map((row) => freshVec(row));
   });
 
   def("rmsnorm", (args) => {
@@ -151,15 +141,8 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     const weight = args.length === 2 ? expectVec(args[1], "rmsnorm()") : null;
     if (weight) same(vec, weight, "rmsnorm()");
     if (vec.data.length === 0) throw new Error("rmsnorm() expects a non-empty vector");
-    let sum = 0;
-    for (const n of vec.data) sum += n * n;
-    const scale = 1 / Math.sqrt(sum / vec.data.length + 1e-6);
-    const data = new Float64Array(vec.data.length);
-    for (let i = 0; i < data.length; i++) {
-      const w = weight ? weight.data[i] : 1;
-      data[i] = vec.data[i] * scale * w;
-    }
-    return freshVec(data);
+    const weightData = weight ? weight.data : new Float64Array(vec.data.length).fill(1);
+    return freshVec(port().rmsnorm(vec.data, weightData, 1e-6));
   });
 
   def("gelu", (args) => {
@@ -182,6 +165,16 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     let best = 0;
     for (let i = 1; i < vec.data.length; i++) if (vec.data[i] > vec.data[best]) best = i;
     return best;
+  });
+
+  def("silu", (args) => {
+    if (args.length !== 1) throw new Error("silu() expects 1 argument(s)");
+    if (typeof args[0] === "number") {
+      const x = args[0];
+      return x / (1 + Math.exp(-x));
+    }
+    const vec = expectVec(args[0], "silu()");
+    return freshVec(port().silu(vec.data));
   });
 
   def("attention", (args) => {
