@@ -1,4 +1,4 @@
-import { port } from "./machine.ts";
+import { coreGemm } from "./core.ts";
 import type { Vocab } from "./tokenizer.ts";
 
 export type Profile = {
@@ -48,7 +48,7 @@ export function step(model: Profile, ids: number[], lr = 0.2): number {
       throw new Error("step() token out of range");
     }
     const h = model.embed.subarray(id * D, (id + 1) * D);
-    const logits = port().gemm([h], rows)[0];
+    const logits = coreGemm([h], rows)[0];
     let max = logits[0];
     for (let v = 1; v < V; v++) if (logits[v] > max) max = logits[v];
     const prob = new Float64Array(V);

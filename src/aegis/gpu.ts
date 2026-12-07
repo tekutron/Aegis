@@ -1,7 +1,8 @@
-// WebGPU port of the same product the wasm core computes.
-// A synchronous program cannot wait on a GPU readback, so matmul and step
-// stay on the wasm core. The studio probes the device and keeps it only
-// when a 2×2 product matches.
+import { coreName } from "./core.ts";
+
+// WebGPU port of the same product the core computes.
+// A synchronous program cannot wait on a GPU readback, so the core does not
+// call it. The studio probes the device and keeps it only when a 2×2 product matches.
 
 const SHADER = `
 struct Dims { rows: u32, inner: u32, cols: u32, pad: u32 };
@@ -35,15 +36,14 @@ type GPUAdapter = {
 
 type GPUDevice = {
   createShaderModule: (desc: { code: string }) => GPUShader;
-  createBuffer: (desc: {
-    size: number;
-    usage: number;
-    mappedAtCreation?: boolean;
-  }) => GPUBuffer;
+  createBuffer: (desc: { size: number; usage: number; mappedAtCreation?: boolean }) => GPUBuffer;
   createBindGroupLayout: (desc: { entries: unknown[] }) => unknown;
   createBindGroup: (desc: { layout: unknown; entries: unknown[] }) => unknown;
   createPipelineLayout: (desc: { bindGroupLayouts: unknown[] }) => unknown;
-  createComputePipeline: (desc: { layout: unknown; compute: { module: GPUShader; entryPoint: string } }) => GPUPipeline;
+  createComputePipeline: (desc: {
+    layout: unknown;
+    compute: { module: GPUShader; entryPoint: string };
+  }) => GPUPipeline;
   createCommandEncoder: () => GPUEncoder;
   queue: { submit: (cmds: GPUCommand[]) => void };
 };
@@ -81,10 +81,10 @@ export function gpuState(): GpuState {
 }
 
 export function deviceLine(): string {
-  const numeric = "wasm";
-  if (state === "live") return `numeric ${numeric} · gpu live`;
-  if (state === "probing") return `numeric ${numeric} · gpu probing`;
-  return `numeric ${numeric} · gpu off`;
+  const numeric = coreName();
+  if (state === "live") return `core ${numeric} · gpu live`;
+  if (state === "probing") return `core ${numeric} · gpu probing`;
+  return `core ${numeric} · gpu off`;
 }
 
 export async function probeGpu(): Promise<GpuState> {
@@ -101,9 +101,7 @@ export async function probeGpu(): Promise<GpuState> {
       return state;
     }
     const device = await adapter.requestDevice();
-    const left = new Float32Array([1, 2, 3, 4]);
-    const right = new Float32Array([5, 6, 7, 8]);
-    const got = await multiply(device, left, right, 2, 2, 2);
+    const got = await multiply(device, new Float32Array([1, 2, 3, 4]), new Float32Array([5, 6, 7, 8]), 2, 2, 2);
     const ok = got.length === 4 && got[0] === 19 && got[1] === 22 && got[2] === 43 && got[3] === 50;
     state = ok ? "live" : "off";
   } catch {
@@ -136,11 +134,7 @@ async function multiply(
   const aBuf = storage(device, a);
   const bBuf = storage(device, b);
   const cBuf = device.createBuffer({ size: rows * cols * 4, usage: usage.STORAGE | usage.COPY_SRC });
-  const dims = device.createBuffer({
-    size: 16,
-    usage: usage.UNIFORM | usage.COPY_DST,
-    mappedAtCreation: true,
-  });
+  const dims = device.createBuffer({ size: 16, usage: usage.UNIFORM | usage.COPY_DST, mappedAtCreation: true });
   new Uint32Array(dims.getMappedRange()).set([rows, inner, cols, 0]);
   dims.unmap();
   const read = device.createBuffer({ size: rows * cols * 4, usage: usage.COPY_DST | usage.MAP_READ });

@@ -64,7 +64,7 @@ say step(model, ids)
 
 `trainVocab` learns byte-pair merges. `encode` and `decode` use that vocab. `initModel` builds a weight profile, and `step` runs one next-token pass and updates the weights in place. That is a training loop for a tiny model, not a trained language model.
 
-The studio page itself stays JavaScript. A browser draws the editor with JavaScript, and a synchronous program cannot sit and wait for a GPU to read a buffer back. `dot` and `matmul` therefore stay on the WebAssembly core. The studio still asks the GPU, when the machine has one, to compute a 2×2 product and keeps it only if that product matches. The status line says `gpu live` or `gpu off`.
+The host is the program you write. It keeps the shields, the permits, and the control flow. Number work goes through one door, [src/aegis/core.ts](src/aegis/core.ts). A loop that reads vector lanes compiles to raw arithmetic in that same host, so a dot written in Aegis does not call out. WebAssembly is used only when one call for the whole array is faster than that loop: `dot` from length 64, `matmul` from 128 multiplies. Smaller work stays in Aegis, which is the case where a foreign call would be slower. The GPU is not on that door. A synchronous program cannot wait for it, so the studio only probes a 2×2 product.
 
 ## Values
 

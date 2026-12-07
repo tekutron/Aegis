@@ -458,7 +458,7 @@ function CoreStrip({ result, device }: { result: RunResult; device: string }) {
         {core.instructions} instructions · {core.proved} erased · {core.live} live
       </p>
       <p>effects {effects}</p>
-      <p>{device}. The page is JavaScript. The program is Aegis.</p>
+      <p>{device}. A vector loop stays in Aegis. A foreign call is used only when it is faster for the whole array.</p>
       {core.listing.map((line) => (
         <p key={line}>{line}</p>
       ))}

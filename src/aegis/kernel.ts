@@ -1,5 +1,5 @@
 import { freshVec, isVec, type Value, type Vec } from "./value.ts";
-import { port } from "./machine.ts";
+import { coreAttention, coreDot, coreGemm, coreRmsnorm, coreSilu } from "./core.ts";
 
 function expectVec(value: Value, name: string): Vec {
   if (!isVec(value)) throw new Error(`${name} expects a vector`);
@@ -28,7 +28,7 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     const left = expectVec(args[0], "dot()");
     const right = expectVec(args[1], "dot()");
     same(left, right, "dot()");
-    return port().dot(left.data, right.data);
+    return coreDot(left.data, right.data);
   });
 
   def("norm", (args) => {
@@ -128,11 +128,10 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     for (const row of b) {
       if (row.data.length !== p) throw new Error("matmul() rows differ in length");
     }
-    const product = port().gemm(
+    return coreGemm(
       a.map((row) => row.data),
       b.map((row) => row.data),
-    );
-    return product.map((row) => freshVec(row));
+    ).map((row) => freshVec(row));
   });
 
   def("rmsnorm", (args) => {
@@ -142,7 +141,7 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     if (weight) same(vec, weight, "rmsnorm()");
     if (vec.data.length === 0) throw new Error("rmsnorm() expects a non-empty vector");
     const weightData = weight ? weight.data : new Float64Array(vec.data.length).fill(1);
-    return freshVec(port().rmsnorm(vec.data, weightData, 1e-6));
+    return freshVec(coreRmsnorm(vec.data, weightData, 1e-6));
   });
 
   def("gelu", (args) => {
@@ -174,7 +173,7 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
       return x / (1 + Math.exp(-x));
     }
     const vec = expectVec(args[0], "silu()");
-    return freshVec(port().silu(vec.data));
+    return freshVec(coreSilu(vec.data));
   });
 
   def("attention", (args) => {
@@ -193,31 +192,10 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     width(q, "attention()");
     width(k, "attention()");
     width(v, "attention()");
-    const scale = 1 / Math.sqrt(d);
-    const out: Vec[] = [];
-    for (let i = 0; i < q.length; i++) {
-      const scores = new Float64Array(k.length);
-      let max = -Infinity;
-      for (let j = 0; j < k.length; j++) {
-        let score = 0;
-        for (let t = 0; t < d; t++) score += q[i].data[t] * k[j].data[t];
-        scores[j] = score * scale;
-        if (scores[j] > max) max = scores[j];
-      }
-      const weight = new Float64Array(k.length);
-      let sum = 0;
-      for (let j = 0; j < k.length; j++) {
-        weight[j] = Math.exp(scores[j] - max);
-        sum += weight[j];
-      }
-      if (sum === 0) throw new Error("attention() could not normalize");
-      const data = new Float64Array(d);
-      for (let j = 0; j < k.length; j++) {
-        const p = weight[j] / sum;
-        for (let t = 0; t < d; t++) data[t] += p * v[j].data[t];
-      }
-      out.push(freshVec(data));
-    }
-    return out;
+    return coreAttention(
+      q.map((row) => row.data),
+      k.map((row) => row.data),
+      v.map((row) => row.data),
+    ).map((row) => freshVec(row));
   });
 }

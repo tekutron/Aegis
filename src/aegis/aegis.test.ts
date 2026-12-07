@@ -342,10 +342,26 @@ say model
     assert.equal(result.lines[0], "to be or not to be");
     assert.equal(result.lines[1], "true");
     assert.match(result.lines[2] ?? "", /^profile /);
-    assert.match(deviceLine(), /^numeric wasm · gpu /);
+    assert.match(deviceLine(), /^core (wasm|aegis) · gpu /);
     return probeGpu().then((state) => {
       assert.ok(state === "off" || state === "live");
     });
+  });
+
+  it("runs a vector dot in Aegis without a foreign call", () => {
+    const result = run(`
+fn dot2(a, b) {
+  let s = 0
+  let n = len(a)
+  for i in range(0, n) {
+    s = s + a[i] * b[i]
+  }
+  return s
+}
+say dot2(vec [1, 2, 3], vec [4, 5, 6])
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, ["32"]);
   });
 });
 

@@ -55,7 +55,41 @@ function exprHasFn(expr: Expr): boolean {
   }
 }
 
-type Bind = { js: string; fn: boolean };
+function laneExpr(expr: Expr, indexes: Set<string>, vecs: Set<string>): boolean {
+  switch (expr.type) {
+    case "number":
+    case "ident":
+      return true;
+    case "unary":
+      return expr.op === "-" && laneExpr(expr.expr, indexes, vecs);
+    case "binary":
+      return (
+        (expr.op === "+" || expr.op === "-" || expr.op === "*") &&
+        laneExpr(expr.left, indexes, vecs) &&
+        laneExpr(expr.right, indexes, vecs)
+      );
+    case "index":
+      if (expr.target.type === "ident" && expr.index.type === "ident" && indexes.has(expr.index.name)) {
+        vecs.add(expr.target.name);
+        return true;
+      }
+      return false;
+    default:
+      return false;
+  }
+}
+
+function laneVecs(stmts: Stmt[], indexes: Set<string>, vecs: Set<string>): boolean {
+  for (const stmt of stmts) {
+    if (stmt.type === "block") {
+      if (!laneVecs(stmt.body, indexes, vecs)) return false;
+      continue;
+    }
+    if (stmt.type === "assign" && laneExpr(stmt.expr, indexes, vecs)) continue;
+    return false;
+  }
+  return vecs.size > 0;
+}
 
 const SAFE = "9007199254740991";
 
@@ -90,6 +124,8 @@ function loopPlain(body: Stmt[], index: string): { name: string; units: number; 
   return [...accs].map(([name, row]) => ({ name, units: row.units, lit: row.lit }));
 }
 
+type Bind = { js: string; fn: boolean };
+
 export function emitJs(stmts: Stmt[]): string {
   return new Emitter().program(stmts);
 }
@@ -100,6 +136,7 @@ class Emitter {
   private out: string[] = [];
   private tmp = 0;
   private raw = false;
+  private laneIndex: string | null = null;
 
   program(stmts: Stmt[]): string {
     this.line("function __main() {");
@@ -245,34 +282,51 @@ class Emitter {
         this.line(`c${id} = $add(c${id}, r${id}.step);`);
         this.line("}");
       } else {
-        const plain = loopPlain(stmt.body, stmt.name);
-        const proved =
-          plain !== null && plain.every((acc) => typeof this.known(acc.name) === "number");
         this.pushScope();
         const js = this.define(stmt.name, false);
         this.note(stmt.name, null);
         this.line(`let ${js} = r${id}.start;`);
-        if (proved && plain) {
-          const growth = plain
-            .map((acc) => {
-              const init = Math.abs(this.known(acc.name) ?? 0);
-              return `(r${id}.count * r${id}.maxAbs * ${acc.units} + r${id}.count * ${acc.lit} + ${init}) <= ${SAFE}`;
-            })
-            .join(" && ");
-          const gate = growth ? `r${id}.exact && ${growth}` : `r${id}.exact`;
-          const rawBody = this.capture(stmt.body, true);
+        const vecNames = new Set<string>();
+        const lane = laneVecs(stmt.body, new Set([stmt.name]), vecNames);
+        if (lane) {
+          for (const name of vecNames) {
+            const slot = this.lookup(name);
+            this.line(`const d_${name} = (${slot} && ${slot}.kind === "vec") ? ${slot}.data : null;`);
+          }
+          const fits = [...vecNames].map((name) => `d_${name} && r${id}.end <= d_${name}.length`).join(" && ");
+          const laneBody = this.captureLane(stmt.body, stmt.name);
           const slowBody = this.capture(stmt.body, false);
-          this.line(`if (${gate}) {`);
-          this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${rawBody}\n${js} = ${js} + r${id}.step;\n} }`);
-          this.line(`else { while (${js} > r${id}.end) {\n${rawBody}\n${js} = ${js} + r${id}.step;\n} }`);
+          this.line(`if (${fits} && r${id}.step === 1 && r${id}.start >= 0) {`);
+          this.line(`while (${js} < r${id}.end) {\n${laneBody}\n${js} = ${js} + 1;\n}`);
           this.line("} else {");
           this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
           this.line(`else { while (${js} > r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
           this.line("}");
         } else {
-          const slowBody = this.capture(stmt.body, false);
-          this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
-          this.line(`else { while (${js} > r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+          const plain = loopPlain(stmt.body, stmt.name);
+          const proved = plain !== null && plain.every((acc) => typeof this.known(acc.name) === "number");
+          if (proved && plain) {
+            const growth = plain
+              .map((acc) => {
+                const init = Math.abs(this.known(acc.name) ?? 0);
+                return `(r${id}.count * r${id}.maxAbs * ${acc.units} + r${id}.count * ${acc.lit} + ${init}) <= ${SAFE}`;
+              })
+              .join(" && ");
+            const gate = growth ? `r${id}.exact && ${growth}` : `r${id}.exact`;
+            const rawBody = this.capture(stmt.body, true);
+            const slowBody = this.capture(stmt.body, false);
+            this.line(`if (${gate}) {`);
+            this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${rawBody}\n${js} = ${js} + r${id}.step;\n} }`);
+            this.line(`else { while (${js} > r${id}.end) {\n${rawBody}\n${js} = ${js} + r${id}.step;\n} }`);
+            this.line("} else {");
+            this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+            this.line(`else { while (${js} > r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+            this.line("}");
+          } else {
+            const slowBody = this.capture(stmt.body, false);
+            this.line(`if (r${id}.step > 0) { while (${js} < r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+            this.line(`else { while (${js} > r${id}.end) {\n${slowBody}\n${js} = $add(${js}, r${id}.step);\n} }`);
+          }
         }
         this.popScope();
       }
@@ -347,12 +401,21 @@ class Emitter {
         return `rt.seal([${fields}])`;
       }
       case "unary":
+        if (this.laneIndex && expr.op === "-") return `(-${this.expr(expr.expr)})`;
         return expr.op === "not" ? `(!$truthy(${this.expr(expr.expr)}))` : `$neg(${this.expr(expr.expr)})`;
       case "binary":
         return this.binary(expr);
       case "call":
         return this.call(expr);
       case "index":
+        if (
+          this.laneIndex &&
+          expr.target.type === "ident" &&
+          expr.index.type === "ident" &&
+          expr.index.name === this.laneIndex
+        ) {
+          return `d_${expr.target.name}[${this.lookup(expr.index.name)}]`;
+        }
         return `rt.index(${this.expr(expr.target)}, ${this.expr(expr.index)}, ${expr.line}, ${expr.col})`;
       case "member":
         return `rt.field(${this.expr(expr.target)}, ${JSON.stringify(expr.name)}, ${expr.line}, ${expr.col})`;
@@ -374,8 +437,11 @@ class Emitter {
     if (expr.op === "is" && expr.right.type === "ident") {
       return `($type(${this.expr(expr.left)}) === ${JSON.stringify(expr.right.name)})`;
     }
-    if (this.raw && (expr.op === "+" || expr.op === "-")) {
+    if ((this.raw || this.laneIndex) && (expr.op === "+" || expr.op === "-")) {
       return `(${this.expr(expr.left)} ${expr.op} ${this.expr(expr.right)})`;
+    }
+    if (this.laneIndex && expr.op === "*") {
+      return `(${this.expr(expr.left)} * ${this.expr(expr.right)})`;
     }
     const op: Record<string, string> = {
       "+": "$add",
@@ -404,6 +470,14 @@ class Emitter {
     }
     const list = expr.args.map((arg) => this.expr(arg)).join(", ");
     return `rt.call(${this.expr(expr.callee)}, [${list}], ${expr.line}, ${expr.col})`;
+  }
+
+  private captureLane(stmts: Stmt[], index: string): string {
+    const saved = this.laneIndex;
+    this.laneIndex = index;
+    const body = this.capture(stmts, true);
+    this.laneIndex = saved;
+    return body;
   }
 
   private capture(stmts: Stmt[], raw: boolean): string {
