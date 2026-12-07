@@ -1,14 +1,31 @@
 import type { Expr, Stmt } from "./ast.ts";
 import { AegisError } from "./errors.ts";
+import { absorbPermit, freshLimits, type Limits } from "./limits.ts";
 import { parse } from "./parser.ts";
 
-const PRELUDE = `#include <math.h>
+let caps = freshLimits();
+
+function prelude(limits: Limits): string {
+  return `#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+static int aegis_steps;
+static int aegis_lines;
+static int aegis_depth;
 
 static double aegis_fail(const char *message) {
   fprintf(stderr, "%s\\n", message);
   exit(1);
+}
+
+static void aegis_tick(void) {
+  if (++aegis_steps > ${limits.steps}) aegis_fail("shield stopped the program — too many steps");
+}
+
+static void aegis_say(double value) {
+  if (++aegis_lines > ${limits.lines}) aegis_fail("shield stopped the program — too much output");
+  printf("%.0f\\n", value);
 }
 
 static double aegis_add(double a, double b) {
@@ -45,13 +62,31 @@ static void aegis_range(double start, double end, double step) {
   if (step == 0) aegis_fail("range() step cannot be 0");
   if (step > 0 && end > start) count = ceil((end - start) / step);
   else if (step < 0 && start > end) count = ceil((start - end) / -step);
-  if (count > 100000) aegis_fail("range() is too large");
+  if (count > ${limits.range}) aegis_fail("range() is too large");
 }
 `;
+}
+
+function cString(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let out = '"';
+  for (const b of bytes) {
+    if (b === 0x5c || b === 0x22) out += "\\" + String.fromCharCode(b);
+    else if (b === 0x0a) out += "\\n";
+    else if (b === 0x0d) out += "\\r";
+    else if (b === 0x09) out += "\\t";
+    else if (b >= 32 && b < 127 && b !== 0x3f) out += String.fromCharCode(b);
+    else out += "\\" + b.toString(8).padStart(3, "0");
+  }
+  return out + '"';
+}
 
 export function emitC(source: string): string {
-  const out: string[] = [PRELUDE];
   const stmts = parse(source);
+  caps = freshLimits();
+  const seen = new Set<string>();
+  for (const stmt of stmts) if (stmt.type === "permit") absorbPermit(caps, seen, stmt);
+  const out: string[] = [prelude(caps)];
   const fns = stmts.filter((stmt) => stmt.type === "fn");
   const rest = stmts.filter((stmt) => stmt.type !== "fn" && stmt.type !== "permit");
   for (const stmt of stmts) {
@@ -63,7 +98,9 @@ export function emitC(source: string): string {
     if (fn.type !== "fn") continue;
     const args = fn.params.map((name) => `double ${cName(name)}`).join(", ");
     out.push(`static double ${cName(fn.name)}(${args}) {`);
+    out.push(`  if (++aegis_depth > ${caps.depth}) aegis_fail("shield stopped the program — call stack too deep");`);
     out.push(emitStmts(fn.body, 1));
+    out.push("  aegis_depth--;");
     out.push("  return 0;");
     out.push("}");
   }
@@ -86,19 +123,19 @@ function emitStmt(stmt: Stmt, indent: number): string {
     case "assign":
       return `${pad}${cName(stmt.name)} = ${emitExpr(stmt.expr)};`;
     case "say":
-      return `${pad}printf("%.0f\\n", ${emitExpr(stmt.expr)});`;
+      return `${pad}aegis_say(${emitExpr(stmt.expr)});`;
     case "return":
-      return `${pad}return ${stmt.expr ? emitExpr(stmt.expr) : "0"};`;
+      return `${pad}{ aegis_depth--; return ${stmt.expr ? emitExpr(stmt.expr) : "0"}; }`;
     case "guard": {
       const message = stmt.message?.type === "string" ? stmt.message.value : "guard failed";
-      return `${pad}if (!(${emitExpr(stmt.expr)})) aegis_fail(${JSON.stringify(message)});`;
+      return `${pad}if (!(${emitExpr(stmt.expr)})) aegis_fail(${cString(message)});`;
     }
     case "if": {
       const otherwise = stmt.else ? ` else {\n${emitStmts(stmt.else, indent + 1)}\n${pad}}` : "";
       return `${pad}if (${emitExpr(stmt.cond)}) {\n${emitStmts(stmt.then, indent + 1)}\n${pad}}${otherwise}`;
     }
     case "while":
-      return `${pad}while (${emitExpr(stmt.cond)}) {\n${emitStmts(stmt.body, indent + 1)}\n${pad}}`;
+      return `${pad}while (${emitExpr(stmt.cond)}) {\n${pad}  aegis_tick();\n${emitStmts(stmt.body, indent + 1)}\n${pad}}`;
     case "for":
       return emitFor(stmt, indent);
     case "block":
@@ -125,10 +162,12 @@ ${pad}  double ${i}_start = ${start}, ${i}_end = ${end}, ${i}_step = ${step};
 ${pad}  aegis_range(${i}_start, ${i}_end, ${i}_step);
 ${pad}  if (${i}_step > 0) {
 ${pad}    for (double ${i} = ${i}_start; ${i} < ${i}_end; ${i} = aegis_add(${i}, ${i}_step)) {
+${pad}      aegis_tick();
 ${emitStmts(stmt.body, indent + 3)}
 ${pad}    }
 ${pad}  } else {
 ${pad}    for (double ${i} = ${i}_start; ${i} > ${i}_end; ${i} = aegis_add(${i}, ${i}_step)) {
+${pad}      aegis_tick();
 ${emitStmts(stmt.body, indent + 3)}
 ${pad}    }
 ${pad}  }

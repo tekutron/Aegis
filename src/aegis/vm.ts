@@ -3,6 +3,7 @@ import { AegisError } from "./errors.ts";
 import { executeJs } from "./jsrun.ts";
 import { deviceLine } from "./gpu.ts";
 import { rangeSpan, createBuiltins } from "./stdlib.ts";
+import { isTensor, readTensorIndex, writeTensorIndex } from "./tensor.ts";
 import {
   applyBin,
   display,
@@ -22,9 +23,6 @@ import {
   type Value,
 } from "./value.ts";
 
-const MAX_CYCLES = 8_000_000;
-const MAX_DEPTH = 200;
-const MAX_LINES = 400;
 
 export interface RunFailure {
   message: string;
@@ -77,7 +75,7 @@ export function runAegis(source: string): RunResult {
     listing: listing(compiled.chunk, 5),
     device: deviceLine(),
   });
-  const ran = executeJs(source, compiled.permits);
+  const ran = executeJs(source, compiled.permits, compiled.limits);
   if (ran.ok) return finish(true, ran.lines, null, ran.steps, started, profile(ran.steps));
   return finish(false, ran.lines, ran.error, ran.steps, started, profile(ran.steps));
 }
@@ -118,7 +116,7 @@ export class VM {
 
   constructor(compiled: Compiled) {
     this.compiled = compiled;
-    this.builtins = createBuiltins(new Set(compiled.permits));
+    this.builtins = createBuiltins(new Set(compiled.permits), compiled.limits);
   }
 
   profile(): CoreProfile {
@@ -151,7 +149,7 @@ export class VM {
       const chunk = frame.closure.chunk;
       if (frame.ip >= chunk.ops.length) return;
       this.cycles += 1;
-      if (this.cycles > MAX_CYCLES) this.fail(frame, "shield stopped the program — too many steps");
+      if (this.cycles > this.compiled.limits.steps) this.fail(frame, "shield stopped the program — too many steps");
       const ip = frame.ip;
       frame.line = chunk.lines[ip] || 1;
       frame.col = chunk.cols[ip] || 1;
@@ -278,7 +276,7 @@ export class VM {
         return;
       }
       case Op.SAY: {
-        if (this.lines.length >= MAX_LINES) {
+        if (this.lines.length >= this.compiled.limits.lines) {
           this.fail(frame, "shield stopped the program — too much output");
         }
         this.lines.push(display(this.pop(frame), false));
@@ -440,14 +438,14 @@ export class VM {
     if (typeof start !== "number" || typeof end !== "number" || typeof step !== "number") {
       this.fail(frame, "range() expects an integer");
     }
-    this.guard(frame, () => rangeSpan(start, end, step));
+    this.guard(frame, () => rangeSpan(start, end, step, this.compiled.limits.range));
     return { kind: "cursor", mode: "range", cur: start, end, step };
   }
 
   private call(frame: Frame, argc: number) {
     const args = this.stack.splice(this.stack.length - argc, argc);
     const callee = this.pop(frame);
-    if (this.depth + 1 > MAX_DEPTH) this.fail(frame, "shield stopped the program — call stack too deep");
+    if (this.depth + 1 > this.compiled.limits.depth) this.fail(frame, "shield stopped the program — call stack too deep");
     if (isNative(callee)) {
       this.depth += 1;
       try {
@@ -498,6 +496,13 @@ export class VM {
       if (at < 0 || at >= target.data.length) this.fail(frame, "vector index out of range");
       return target.data[at];
     }
+    if (isTensor(target)) {
+      try {
+        return readTensorIndex(target, index);
+      } catch (err) {
+        this.fail(frame, err instanceof Error ? err.message : "tensor index out of range");
+      }
+    }
     if (typeof target === "string") {
       const at = index < 0 ? target.length + index : index;
       if (at < 0 || at >= target.length) this.fail(frame, "text index out of range");
@@ -520,6 +525,16 @@ export class VM {
       const at = index < 0 ? target.data.length + index : index;
       if (at < 0 || at >= target.data.length) this.fail(frame, "vector index out of range");
       target.data[at] = value;
+      return;
+    }
+    if (isTensor(target)) {
+      if (typeof value !== "number") this.fail(frame, "tensor slots hold numbers");
+      if (typeof index !== "number" || !Number.isInteger(index)) this.fail(frame, "tensor index must be an integer");
+      try {
+        writeTensorIndex(target, index, value);
+      } catch (err) {
+        this.fail(frame, err instanceof Error ? err.message : "tensor index out of range");
+      }
       return;
     }
     if (!Array.isArray(target)) this.fail(frame, "only lists can be updated by index");
@@ -653,7 +668,7 @@ export class VM {
     const start = this.readNum(frame, cur);
     const stop = this.readNum(frame, end);
     const by = this.readNum(frame, step);
-    this.guard(frame, () => rangeSpan(start, stop, by));
+    this.guard(frame, () => rangeSpan(start, stop, by, this.compiled.limits.range));
   }
 
   private jumpRange(frame: Frame, curSlot: number, endSlot: number, jump: number) {

@@ -58,4 +58,4 @@ export type Stmt =
   | { type: "for"; name: string; expr: Expr; body: Stmt[]; line: number; col: number }
   | { type: "fn"; name: string; params: string[]; body: Stmt[]; line: number; col: number }
   | { type: "block"; body: Stmt[]; line: number; col: number }
-  | { type: "permit"; name: string; line: number; col: number };
+  | { type: "permit"; name: string; amount: number | null; line: number; col: number };

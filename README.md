@@ -42,7 +42,16 @@ let end = vec [12, 8]
 say lerp(start, end, 0.5)
 ```
 
-`+`, `-`, and `*` on two vectors of the same length run element by element. A number on either side broadcasts. `vec / number` scales. `dot`, `norm`, `dist`, `matmul`, `softmax`, `rmsnorm`, `gelu`, `argmax`, and `attention` are native loops over that packing. `lerp`, `clamp`, and `remap` cover the design cases. `matmul` takes two matrices, each a list of row vectors. `attention` takes query, key, and value matrices the same way.
+`+`, `-`, and `*` on two vectors of the same length run element by element. A number on either side broadcasts. `vec / number` scales. `dot`, `norm`, `dist`, `matmul`, `softmax`, `rmsnorm`, `gelu`, `argmax`, and `attention` run on a packed numeric port (WebAssembly when the machine has it, the same loops in JavaScript when it does not). `lerp`, `clamp`, and `remap` cover the design cases. `matmul` takes two matrices, each a list of row vectors, or two rank-2 tensors. `attention` takes query, key, and value the same way.
+
+A tensor is one contiguous buffer, rank 1 to 4:
+
+```aegis
+let w = tensor([2, 2], [1, 2, 3, 4], "f32")
+say matmul(w, w)
+```
+
+`f64` and `f32` are compute dtypes. `f16` and `bf16` are storage: they round on the way in and promote on the way out. `shape`, `dtype`, `rank`, `at`, and `put` read that buffer. `t[i]` on a rank-1 tensor is a number. On a higher rank it is the next slice, still the same buffer.
 
 A vector literal compiles to one template and is copied when it runs, so a later write cannot corrupt the template. `v[i] = n` updates that copy in place.
 
@@ -50,9 +59,13 @@ A vector literal compiles to one template and is copied when it runs, so a later
 
 ## A model, later
 
-A transformer step is `attention`, then `rmsnorm`, then a `gelu` layer, then `matmul`. Those kernels exist. A tokenizer, a training loop, a weight file, and a GPU do not. The studio example named Model is one attention step on two tokens, which is the shape, not a language model.
+A transformer step is `attention`, then `rmsnorm`, then a `gelu` layer, then `matmul`. Those kernels exist, and so do a byte-pair tokenizer, one training step, a weight file, and an async GPU matmul. The studio example named Model is one attention step on two tokens, which is the shape, not a language model. `initModel` and `step` are a tiny next-token loop, not a trained transformer.
 
-The same loops are in [src/aegis/port/numeric.c](src/aegis/port/numeric.c). That file is the portable core: compile it with any C compiler, and a GPU port starts there instead of in the JavaScript host. In this engine, `dot` and `matmul` run on a WebAssembly port of those loops when the machine has one, and on the same JavaScript loops when it does not. `silu` is the activation beside `gelu`. Scalar programs also lower to C through the port emitter (`emitC`), so a `for` over `range` can be built as a native binary. The rest of a program still runs as JavaScript, because that is the machine the studio has. When a counted loop cannot overflow a safe integer, the compiler emits a raw add and the check stays on the path that can.
+The loops live in [src/aegis/port/numeric.c](src/aegis/port/numeric.c). That file is the portable core: `gcc -O2` builds the native port, and the same source is compiled to WebAssembly for the studio. Dot, matmul, rmsnorm, silu, gelu, softmax, attention, and the training step run there when the module loads, and on the JavaScript loops when it does not. Weights allocated for a profile sit in the wasm arena, so a step does not copy them. Scalar programs also lower to C through `emitC`. The rest of a program still runs as JavaScript, because that is the machine the studio has. When a counted loop cannot overflow a safe integer, the compiler emits a raw add and the check stays on the path that can.
+
+`saveModel` and `loadModel` write a little-endian checkpoint (`AGCK`). `saveTensor` and `loadTensor` write a packed bundle (`AGWT`). Both need `permit files`, and the host must grant a directory. The program cannot leave that directory.
+
+Large f32 matmuls have an async batch entry, `gpuGemmBatch` / `coreGemmF32`. It uses WebGPU when a probe has succeeded and the product is large enough, and the same f32 loops otherwise. A synchronous Aegis program does not wait on the GPU. `foreign("dot", ...)` and the other names in that table are the only foreign calls, and they need `permit foreign`. The table is fixed. It does not load a library.
 
 ```aegis
 let text = "to be or not to be"
@@ -64,7 +77,7 @@ say step(model, ids)
 
 `trainVocab` learns byte-pair merges. `encode` and `decode` use that vocab. `initModel` builds a weight profile, and `step` runs one next-token pass and updates the weights in place. That is a training loop for a tiny model, not a trained language model.
 
-The host is the program you write. It keeps the shields, the permits, and the control flow. Number work goes through one door, [src/aegis/core.ts](src/aegis/core.ts). A loop that reads vector lanes compiles to raw arithmetic in that same host, so a dot written in Aegis does not call out. WebAssembly is used only when one call for the whole array is faster than that loop: `dot` from length 64, `matmul` from 128 multiplies. Smaller work stays in Aegis, which is the case where a foreign call would be slower. The GPU is not on that door. A synchronous program cannot wait for it, so the studio only probes a 2×2 product.
+The host is the program you write. It keeps the shields, the permits, and the control flow. Number work goes through one door, [src/aegis/core.ts](src/aegis/core.ts). A loop that reads vector lanes compiles to raw arithmetic in that same host, so a dot written in Aegis does not call out. The named kernels call the numeric port. The GPU is a second door, and it is async: a synchronous program cannot wait on it, so `step` stays on the wasm or JavaScript port.
 
 ## Values
 
@@ -120,6 +133,8 @@ say roll(6)
 
 `permit` is only allowed at the top level, not inside a function or a block. `clock()` without `permit clock` stops with `clock() is sealed`. `hash(text)` is pure and needs no permit. `say` is the program's output port, not an effect you permit.
 
+`permit files` and `permit foreign` open those two effects and nothing else. A cap permit raises one limit and cannot pass the ceiling: `permit steps N`, `permit output N`, `permit depth N`, `permit range N`, `permit dim N`, `permit merges N`. The defaults stay in force until a permit raises them. There is no permit that turns a limit off.
+
 ## Flow
 
 ```aegis
@@ -144,9 +159,9 @@ for item in range(1, 4) {
 
 ## Builtins
 
-`len` `str` `num` `type` `range` `abs` `floor` `min` `max` `sum` `push` `pop` `slice` `reverse` `join` `split` `upper` `lower` `contains` `hash` `dot` `norm` `dist` `lerp` `clamp` `remap` `relu` `softmax` `matmul`
+`len` `str` `num` `type` `range` `abs` `floor` `min` `max` `sum` `push` `pop` `slice` `reverse` `join` `split` `upper` `lower` `contains` `hash` `dot` `norm` `dist` `lerp` `clamp` `remap` `relu` `softmax` `matmul` `tensor` `zeros` `shape` `dtype` `rank` `at` `put`
 
-`clock` and `roll` need a permit. `push` and `pop` change the list you pass in. `reverse` and `slice` return a new list.
+`clock` and `roll` need a permit. `readFile`, `writeFile`, `saveModel`, `loadModel`, `saveTensor`, and `loadTensor` need `permit files` and a host directory. `foreign` needs `permit foreign`. `push` and `pop` change the list you pass in. `reverse` and `slice` return a new list.
 
 ## Layout
 
@@ -156,7 +171,10 @@ The language lives in `src/aegis`:
 - `parser.ts` grammar
 - `compile.ts` bytecode, shield proofs, and the register folds
 - `vm.ts` stack core
-- `kernel.ts` vector kernels for models and layout
+- `kernel.ts` vector and tensor kernels
+- `port/numeric.c` packed numeric core, native and wasm
+- `machine.ts` wasm arena and the JavaScript fallback
+- `gpu.ts` async f32 matmul, WebGPU or CPU
 - `stdlib.ts` builtins
 - `examples.ts` programs shipped in the studio
 

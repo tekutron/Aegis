@@ -56,6 +56,19 @@ say matmul(left, right)
 `,
   },
   {
+    id: "tensor",
+    title: "Tensor",
+    blurb: "One buffer, more than one axis",
+    source: `# A tensor is packed. f32 is a compute dtype. f16 is storage.
+
+let w = tensor([2, 2], [1, 2, 3, 4], "f32")
+let x = tensor([2, 2], [5, 6, 7, 8], "f32")
+say matmul(w, x)
+say dtype(w)
+say rank(w)
+`,
+  },
+  {
     id: "layout",
     title: "Layout",
     blurb: "Place a point between two corners",

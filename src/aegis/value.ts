@@ -1,4 +1,5 @@
 import type { Chunk } from "./compile.ts";
+import { formatTensor, isTensor, type Tensor } from "./tensor.ts";
 import type { Profile } from "./train.ts";
 import type { Vocab } from "./tokenizer.ts";
 import { isProfile } from "./train.ts";
@@ -49,7 +50,8 @@ export type Value =
   | Vec
   | Cursor
   | Vocab
-  | Profile;
+  | Profile
+  | Tensor;
 
 export function isFn(value: Value): value is Closure {
   return typeof value === "object" && value !== null && !Array.isArray(value) && value.kind === "fn";
@@ -88,6 +90,7 @@ export function typeOf(value: Value): string {
   if (isFn(value) || isNative(value)) return "fn";
   if (isSeal(value)) return "seal";
   if (isVec(value)) return "vec";
+  if (isTensor(value)) return "tensor";
   if (isVocab(value)) return "vocab";
   if (isProfile(value)) return "profile";
   return "null";
@@ -116,6 +119,13 @@ export function deepEqual(a: Value, b: Value): boolean {
     }
     return true;
   }
+  if (isTensor(a) && isTensor(b)) {
+    if (a.dtype !== b.dtype || a.shape.length !== b.shape.length) return false;
+    for (let i = 0; i < a.shape.length; i++) if (a.shape[i] !== b.shape[i]) return false;
+    if (a.storage.length !== b.storage.length) return false;
+    for (let i = 0; i < a.storage.length; i++) if (a.storage[i] !== b.storage[i]) return false;
+    return true;
+  }
   return false;
 }
 
@@ -131,6 +141,7 @@ export function display(value: Value, quote: boolean): string {
     for (const n of value.data) parts.push(formatNum(n));
     return `vec [${parts.join(", ")}]`;
   }
+  if (isTensor(value)) return formatTensor(value);
   if (isSeal(value)) {
     const parts = [...value.fields.entries()].map(([key, item]) => `${key}: ${display(item, true)}`);
     return `seal {${parts.join(", ")}}`;

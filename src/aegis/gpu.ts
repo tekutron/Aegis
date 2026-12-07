@@ -1,4 +1,4 @@
-import { coreName } from "./core.ts";
+import { cpuGemmF32, coreName } from "./machine.ts";
 
 // WebGPU port of the same product the core computes.
 // A synchronous program cannot wait on a GPU readback, so the core does not
@@ -24,7 +24,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
 export type GpuState = "probing" | "off" | "live";
 
+export const GPU_MIN_FLOPS = 32 * 32 * 32;
+
 let state: GpuState = "off";
+let liveDevice: GPUDevice | null = null;
 
 type Gpu = {
   requestAdapter: () => Promise<GPUAdapter | null>;
@@ -80,6 +83,13 @@ export function gpuState(): GpuState {
   return state;
 }
 
+/** Pure policy: large products use WebGPU only after a live probe. */
+export function gemmPortFor(flops: number, live: GpuState = state): "webgpu" | "cpu" {
+  if (live !== "live") return "cpu";
+  if (!(flops >= GPU_MIN_FLOPS)) return "cpu";
+  return "webgpu";
+}
+
 export function deviceLine(): string {
   const numeric = coreName();
   if (state === "live") return `core ${numeric} · gpu live`;
@@ -104,10 +114,105 @@ export async function probeGpu(): Promise<GpuState> {
     const got = await multiply(device, new Float32Array([1, 2, 3, 4]), new Float32Array([5, 6, 7, 8]), 2, 2, 2);
     const ok = got.length === 4 && got[0] === 19 && got[1] === 22 && got[2] === 43 && got[3] === 50;
     state = ok ? "live" : "off";
+    liveDevice = ok ? device : null;
   } catch {
     state = "off";
+    liveDevice = null;
   }
   return state;
+}
+
+export type GpuGemmJob = {
+  a: Float32Array;
+  b: Float32Array;
+  rows: number;
+  inner: number;
+  cols: number;
+};
+
+export async function gpuGemmBatch(
+  jobs: GpuGemmJob[],
+  opts: { prefer?: "webgpu" | "cpu" } = {},
+): Promise<{ port: "webgpu" | "cpu"; results: Float32Array[] }> {
+  for (const job of jobs) checkJob(job);
+  const flops = jobs.reduce((sum, job) => sum + job.rows * job.inner * job.cols, 0);
+  const wantGpu = opts.prefer !== "cpu" && gemmPortFor(flops) === "webgpu" && liveDevice !== null;
+  if (wantGpu && liveDevice) {
+    try {
+      const results = await multiplyBatch(liveDevice, jobs);
+      return { port: "webgpu", results };
+    } catch {
+      state = "off";
+      liveDevice = null;
+    }
+  }
+  return { port: "cpu", results: jobs.map((job) => cpuGemmF32(job.a, job.b, job.rows, job.inner, job.cols)) };
+}
+
+function checkJob(job: GpuGemmJob) {
+  const { rows, inner, cols, a, b } = job;
+  if (!Number.isInteger(rows) || !Number.isInteger(inner) || !Number.isInteger(cols)) {
+    throw new Error("gemm dimensions must be integers");
+  }
+  if (rows < 1 || inner < 1 || cols < 1 || rows > 4096 || inner > 4096 || cols > 4096) {
+    throw new Error("gemm dimensions are out of range");
+  }
+  if (a.length !== rows * inner || b.length !== inner * cols) throw new Error("gemm buffers do not match the shape");
+}
+
+async function multiplyBatch(device: GPUDevice, jobs: GpuGemmJob[]): Promise<Float32Array[]> {
+  const module = device.createShaderModule({ code: SHADER });
+  const layoutFixed = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: 4, buffer: { type: "read-only-storage" } },
+      { binding: 1, visibility: 4, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: 4, buffer: { type: "storage" } },
+      { binding: 3, visibility: 4, buffer: { type: "uniform" } },
+    ],
+  });
+  const pipeline = device.createComputePipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [layoutFixed] }),
+    compute: { module, entryPoint: "main" },
+  });
+  const encoder = device.createCommandEncoder();
+  const reads: GPUBuffer[] = [];
+  const trash: GPUBuffer[] = [];
+  for (const job of jobs) {
+    const aBuf = storage(device, job.a);
+    const bBuf = storage(device, job.b);
+    const cBuf = device.createBuffer({ size: job.rows * job.cols * 4, usage: usage.STORAGE | usage.COPY_SRC });
+    const dims = device.createBuffer({ size: 16, usage: usage.UNIFORM | usage.COPY_DST, mappedAtCreation: true });
+    new Uint32Array(dims.getMappedRange()).set([job.rows, job.inner, job.cols, 0]);
+    dims.unmap();
+    const read = device.createBuffer({ size: job.rows * job.cols * 4, usage: usage.COPY_DST | usage.MAP_READ });
+    const group = device.createBindGroup({
+      layout: layoutFixed,
+      entries: [
+        { binding: 0, resource: { buffer: aBuf } },
+        { binding: 1, resource: { buffer: bBuf } },
+        { binding: 2, resource: { buffer: cBuf } },
+        { binding: 3, resource: { buffer: dims } },
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(Math.ceil(job.cols / 8), Math.ceil(job.rows / 8));
+    pass.end();
+    encoder.copyBufferToBuffer(cBuf, 0, read, 0, job.rows * job.cols * 4);
+    reads.push(read);
+    trash.push(aBuf, bBuf, cBuf, dims);
+  }
+  device.queue.submit([encoder.finish()]);
+  const results: Float32Array[] = [];
+  for (let i = 0; i < reads.length; i++) {
+    await reads[i].mapAsync(usage.MAP_READ);
+    results.push(new Float32Array(reads[i].getMappedRange().slice(0)));
+    reads[i].unmap();
+  }
+  for (const buf of trash) buf.destroy();
+  for (const buf of reads) buf.destroy();
+  return results;
 }
 
 async function multiply(

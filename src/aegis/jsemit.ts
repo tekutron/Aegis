@@ -1,6 +1,9 @@
 import type { Expr, Stmt } from "./ast.ts";
+import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
 
-const MAX_STEPS = 8_000_000;
+function jsString(value: string): string {
+  return JSON.stringify(value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
 
 function bodyHasFn(stmts: Stmt[]): boolean {
   for (const stmt of stmts) {
@@ -126,8 +129,8 @@ function loopPlain(body: Stmt[], index: string): { name: string; units: number; 
 
 type Bind = { js: string; fn: boolean };
 
-export function emitJs(stmts: Stmt[]): string {
-  return new Emitter().program(stmts);
+export function emitJs(stmts: Stmt[], limits: Limits = DEFAULT_LIMITS): string {
+  return new Emitter(limits).program(stmts);
 }
 
 class Emitter {
@@ -137,15 +140,20 @@ class Emitter {
   private tmp = 0;
   private raw = false;
   private laneIndex: string | null = null;
+  private readonly limits: Limits;
+
+  constructor(limits: Limits) {
+    this.limits = limits;
+  }
 
   program(stmts: Stmt[]): string {
     this.line("function __main() {");
     this.line("const $add = rt.add, $sub = rt.sub, $mul = rt.mul, $div = rt.div, $mod = rt.mod;");
     this.line("const $eq = rt.eq, $ne = rt.ne, $lt = rt.lt, $le = rt.le, $gt = rt.gt, $ge = rt.ge;");
     this.line("const $truthy = rt.truthy, $neg = rt.neg, $type = rt.typeOf;");
-    this.line("let $fuel = 8000000;");
+    this.line(`let $fuel = ${this.limits.steps};`);
     this.block(stmts);
-    this.line("rt.steps = 8000000 - $fuel;");
+    this.line(`rt.steps = ${this.limits.steps} - $fuel;`);
     this.line("}");
     return this.out.join("\n");
   }
@@ -186,13 +194,13 @@ class Emitter {
       }
       case "fn": {
         const js = this.lookup(stmt.name);
-        this.line(`${js} = ${this.fnExpr(stmt.params, stmt.body, stmt.name)};`);
+        this.line(`${js} = ${this.fnExpr(stmt.params, stmt.body, stmt.name, stmt.line, stmt.col)};`);
         return;
       }
       case "assign": {
         const js = this.lookup(stmt.name);
         if (js) this.line(`${js} = ${this.expr(stmt.expr)};`);
-        else this.line(`rt.set(${JSON.stringify(stmt.name)}, ${this.expr(stmt.expr)}, ${stmt.line}, ${stmt.col});`);
+        else this.line(`rt.set(${jsString(stmt.name)}, ${this.expr(stmt.expr)}, ${stmt.line}, ${stmt.col});`);
         this.note(stmt.name, literal(stmt.expr));
         return;
       }
@@ -203,7 +211,7 @@ class Emitter {
         return;
       case "fieldAssign":
         this.line(
-          `rt.setField(${this.expr(stmt.target)}, ${JSON.stringify(stmt.name)}, ${this.expr(stmt.expr)}, ${stmt.line}, ${stmt.col});`,
+          `rt.setField(${this.expr(stmt.target)}, ${jsString(stmt.name)}, ${this.expr(stmt.expr)}, ${stmt.line}, ${stmt.col});`,
         );
         return;
       case "expr":
@@ -216,7 +224,7 @@ class Emitter {
         this.line(stmt.expr ? `return ${this.expr(stmt.expr)};` : "return null;");
         return;
       case "guard": {
-        const message = stmt.message ? `rt.show(${this.expr(stmt.message)})` : JSON.stringify("guard failed");
+        const message = stmt.message ? `rt.show(${this.expr(stmt.message)})` : jsString("guard failed");
         this.line(`if (!$truthy(${this.expr(stmt.expr)})) rt.fail(${message}, ${stmt.line}, ${stmt.col});`);
         return;
       }
@@ -266,7 +274,7 @@ class Emitter {
       this.line("{");
       this.line(`const r${id} = rt.bounds(${start}, ${end}, ${step}, ${stmt.line}, ${stmt.col});`);
       this.line(
-        `if (r${id}.count > $fuel) { rt.steps = 8000000 - $fuel; rt.fail("shield stopped the program — too many steps", ${stmt.line}, ${stmt.col}); }`,
+        `if (r${id}.count > $fuel) { rt.steps = ${this.limits.steps} - $fuel; rt.fail("shield stopped the program — too many steps", ${stmt.line}, ${stmt.col}); }`,
       );
       this.line(`$fuel -= r${id}.count;`);
       if (bodyHasFn(stmt.body)) {
@@ -356,11 +364,11 @@ class Emitter {
 
   private fuel(line: number, col: number) {
     this.line(
-      `if (--$fuel < 0) { rt.steps = ${MAX_STEPS} - $fuel; rt.fail("shield stopped the program — too many steps", ${line}, ${col}); }`,
+      `if (--$fuel < 0) { rt.steps = ${this.limits.steps} - $fuel; rt.fail("shield stopped the program — too many steps", ${line}, ${col}); }`,
     );
   }
 
-  private fnExpr(params: string[], body: Stmt[], name: string | null): string {
+  private fnExpr(params: string[], body: Stmt[], name: string | null, line: number, col: number): string {
     this.pushScope();
     const args = params.map((param) => {
       const js = this.define(param, false);
@@ -374,8 +382,9 @@ class Emitter {
     const bodySrc = this.out.join("\n");
     this.out = saved;
     this.popScope();
-    const label = name ? JSON.stringify(name) : "null";
-    return `rt.fn(function(${args.join(", ")}) {\n${bodySrc}\n}, ${params.length}, ${label})`;
+    const label = name ? jsString(name) : "null";
+    const wrapped = `rt.enter(${line}, ${col});\ntry {\n${bodySrc}\n} finally {\nrt.leave();\n}`;
+    return `rt.fn(function(${args.join(", ")}) {\n${wrapped}\n}, ${params.length}, ${label})`;
   }
 
   private expr(expr: Expr): string {
@@ -383,20 +392,20 @@ class Emitter {
       case "number":
         return Object.is(expr.value, -0) ? "-0" : String(expr.value);
       case "string":
-        return JSON.stringify(expr.value);
+        return jsString(expr.value);
       case "bool":
         return expr.value ? "true" : "false";
       case "null":
         return "null";
       case "ident":
-        return this.lookup(expr.name) ?? `rt.get(${JSON.stringify(expr.name)}, ${expr.line}, ${expr.col})`;
+        return this.lookup(expr.name) ?? `rt.get(${jsString(expr.name)}, ${expr.line}, ${expr.col})`;
       case "list":
         return `[${expr.items.map((item) => this.expr(item)).join(", ")}]`;
       case "vec":
         return `rt.vec([${expr.items.map((item) => this.expr(item)).join(", ")}], ${expr.line}, ${expr.col})`;
       case "seal": {
         const fields = expr.fields
-          .map((field) => `[${JSON.stringify(field.name)}, ${this.expr(field.expr)}]`)
+          .map((field) => `[${jsString(field.name)}, ${this.expr(field.expr)}]`)
           .join(", ");
         return `rt.seal([${fields}])`;
       }
@@ -418,9 +427,9 @@ class Emitter {
         }
         return `rt.index(${this.expr(expr.target)}, ${this.expr(expr.index)}, ${expr.line}, ${expr.col})`;
       case "member":
-        return `rt.field(${this.expr(expr.target)}, ${JSON.stringify(expr.name)}, ${expr.line}, ${expr.col})`;
+        return `rt.field(${this.expr(expr.target)}, ${jsString(expr.name)}, ${expr.line}, ${expr.col})`;
       case "fn":
-        return this.fnExpr(expr.params, expr.body, null);
+        return this.fnExpr(expr.params, expr.body, null, expr.line, expr.col);
       default:
         return "null";
     }
@@ -435,7 +444,7 @@ class Emitter {
       return `(($L${id}) => (${takeRight} ? ${right} : $L${id}))(${left})`;
     }
     if (expr.op === "is" && expr.right.type === "ident") {
-      return `($type(${this.expr(expr.left)}) === ${JSON.stringify(expr.right.name)})`;
+      return `($type(${this.expr(expr.left)}) === ${jsString(expr.right.name)})`;
     }
     if ((this.raw || this.laneIndex) && (expr.op === "+" || expr.op === "-")) {
       return `(${this.expr(expr.left)} ${expr.op} ${this.expr(expr.right)})`;
@@ -465,7 +474,7 @@ class Emitter {
       const bind = this.bind(expr.callee.name);
       if (bind?.fn) return `${bind.js}(${args})`;
       if (!bind) {
-        return `rt.callBuiltin(${JSON.stringify(expr.callee.name)}, ${expr.line}, ${expr.col}${args ? `, ${args}` : ""})`;
+        return `rt.callBuiltin(${jsString(expr.callee.name)}, ${expr.line}, ${expr.col}${args ? `, ${args}` : ""})`;
       }
     }
     const list = expr.args.map((arg) => this.expr(arg)).join(", ");

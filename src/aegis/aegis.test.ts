@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { emitC } from "./cemit.ts";
+import { grantFiles, revokeFiles } from "./files.ts";
 import { runAegis } from "./index.ts";
 import { jsPort, wasmPort } from "./machine.ts";
 import { deviceLine, probeGpu } from "./gpu.ts";
@@ -362,6 +363,147 @@ say dot2(vec [1, 2, 3], vec [4, 5, 6])
 `);
     assert.equal(result.ok, true, result.error?.message);
     assert.deepEqual(result.lines, ["32"]);
+  });
+
+  it("indexes a packed tensor and multiplies f32 matrices", () => {
+    const result = run(`
+let t = tensor([2, 2, 2, 2], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+say rank(t)
+say t[1][0][1][0]
+say at(t, 1, 0, 1, 0)
+put(t, 99, 1, 0, 1, 0)
+say t[1][0][1][0]
+let a = tensor([2, 2], [1, 2, 3, 4], "f32")
+let b = tensor([2, 2], [5, 6, 7, 8], "f32")
+say dtype(a)
+say matmul(a, b)
+say t is tensor
+`);
+    assert.equal(result.ok, true, result.error?.message);
+    assert.deepEqual(result.lines, [
+      "4",
+      "10",
+      "10",
+      "99",
+      "f32",
+      "tensor f32 [2, 2] [19, 22, 43, 50]",
+      "true",
+    ]);
+  });
+
+  it("raises run caps only through an explicit permit", () => {
+    const stopped = run(`permit steps 30\nlet n = 0\nfor i in range(0, 100) { n = n + 1 }\nsay n`);
+    assert.equal(stopped.ok, false);
+    assert.match(stopped.error?.message ?? "", /too many steps/);
+    const quiet = run(`permit output 1\nsay 1\nsay 2`);
+    assert.equal(quiet.ok, false);
+    assert.match(quiet.error?.message ?? "", /too much output/);
+    const wide = run(`permit dim 300\nsay initModel(4, 300)`);
+    assert.equal(wide.ok, true, wide.error?.message);
+    assert.equal(wide.lines[0], "profile 4x300");
+    const capped = run(`let m = initModel(4, 300)`);
+    assert.equal(capped.ok, false);
+    assert.match(capped.error?.message ?? "", /1 to 256/);
+    const ceiling = run(`permit dim 9000\nsay 1`);
+    assert.equal(ceiling.ok, false);
+    assert.match(ceiling.error?.message ?? "", /cannot exceed 4096/);
+    const shallow = run(`
+permit depth 4
+fn f(n) {
+  if n < 1 { return 0 }
+  return f(n - 1)
+}
+say f(8)
+`);
+    assert.equal(shallow.ok, false);
+    assert.match(shallow.error?.message ?? "", /call stack too deep/);
+  });
+
+  it("does not let a string break out of the emitted JavaScript", () => {
+    const result = run('say "a\u2028rt.lines.push(1)//"');
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(result.lines.length, 1);
+    assert.equal(result.lines[0], "a\u2028rt.lines.push(1)//");
+  });
+
+  it("gates files on a permit and a host root", () => {
+    const sealed = run(`say readFile("note.txt")`);
+    assert.equal(sealed.ok, false);
+    assert.match(sealed.error?.message ?? "", /permit files/);
+    const hosted = run(`permit files\nwriteFile("note.txt", "hello")`);
+    assert.equal(hosted.ok, false);
+    assert.match(hosted.error?.message ?? "", /sealed by the host/);
+    const dir = mkdtempSync(join(tmpdir(), "aegis-files-"));
+    grantFiles(dir);
+    try {
+      const opened = run(`
+permit files
+let model = initModel(6, 4)
+saveModel(model, "m.agck")
+let loaded = loadModel("m.agck")
+say loaded
+writeFile("note.txt", "hello")
+say readFile("note.txt")
+let w = tensor([2], [1, -2], "f16")
+saveTensor(w, "w.agwt")
+say dtype(loadTensor("w.agwt"))
+`);
+      assert.equal(opened.ok, true, opened.error?.message);
+      assert.deepEqual(opened.lines, ["profile 6x4", "hello", "f16"]);
+      const outside = `no-${Date.now()}`;
+      const escape = run(`permit files\nwriteFile("../${outside}", "no")`);
+      assert.equal(escape.ok, false);
+      assert.match(escape.error?.message ?? "", /escapes the file root/);
+      assert.equal(existsSync(join(dir, "..", outside)), false);
+      symlinkSync("/etc/passwd", join(dir, "link"));
+      const link = run(`permit files\nsay readFile("link")`);
+      assert.equal(link.ok, false);
+      assert.match(link.error?.message ?? "", /escapes the file root/);
+    } finally {
+      revokeFiles();
+    }
+  });
+
+  it("calls only the named numeric exports", () => {
+    const sealed = run(`say foreign("dot", vec [1, 2], vec [3, 4])`);
+    assert.equal(sealed.ok, false);
+    assert.match(sealed.error?.message ?? "", /permit foreign/);
+    const dot = run(`permit foreign\nsay foreign("dot", vec [1, 2, 3], vec [4, 5, 6])`);
+    assert.equal(dot.ok, true, dot.error?.message);
+    assert.deepEqual(dot.lines, ["32"]);
+    const missing = run(`permit foreign\nsay foreign("system")`);
+    assert.equal(missing.ok, false);
+    assert.match(missing.error?.message ?? "", /no export 'system'/);
+    const gemm = run(`
+permit foreign
+let a = tensor([2, 2], [1, 2, 3, 4])
+let b = tensor([2, 2], [5, 6, 7, 8])
+say foreign("gemm", a, b)
+`);
+    assert.equal(gemm.ok, true, gemm.error?.message);
+    assert.equal(gemm.lines[0], "tensor f64 [2, 2] [19, 22, 43, 50]");
+  });
+
+  it("escapes guard text in the C port", () => {
+    const source = `
+fn boom() {
+  guard 0 : "bad \\" %s \\\\ end"
+  return 1
+}
+say boom()
+`;
+    const dir = mkdtempSync(join(tmpdir(), "aegis-cstr-"));
+    const file = join(dir, "boom.c");
+    writeFileSync(file, emitC(source));
+    const bin = join(dir, "boom");
+    execFileSync("gcc", ["-O2", "-o", bin, file, "-lm"], { stdio: "pipe" });
+    let stderr = "";
+    try {
+      execFileSync(bin, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err) {
+      stderr = (err as { stderr?: string }).stderr ?? "";
+    }
+    assert.match(stderr, /bad " %s \\ end/);
   });
 });
 

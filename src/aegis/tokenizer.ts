@@ -5,15 +5,13 @@ export type Vocab = {
   index: Map<string, number>;
 };
 
-const MERGE_CAP = 64;
-
 export function isVocab(value: unknown): value is Vocab {
   return typeof value === "object" && value !== null && (value as { kind?: string }).kind === "vocab";
 }
 
-export function trainVocab(text: string, merges: number): Vocab {
+export function trainVocab(text: string, merges: number, cap = 512): Vocab {
   if (text.length === 0) throw new Error("trainVocab() expects text");
-  const count = Math.max(0, Math.min(MERGE_CAP, Math.floor(merges)));
+  const count = Math.max(0, Math.min(cap, Math.floor(merges)));
   let symbols = [...text];
   const rules: [string, string][] = [];
   for (let m = 0; m < count; m++) {

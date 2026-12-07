@@ -1,5 +1,23 @@
+import {
+  coreAttentionPacked,
+  coreDot,
+  coreGelu,
+  coreGemmPacked,
+  coreRmsnorm,
+  coreSilu,
+  coreSoftmax,
+} from "./core.ts";
+import { cpuGemmF32 } from "./machine.ts";
+import { gelu1 } from "./numeric.ts";
+import {
+  isTensor,
+  makeTensor,
+  tensorToF32,
+  tensorToF64,
+  type DType,
+  type Tensor,
+} from "./tensor.ts";
 import { freshVec, isVec, type Value, type Vec } from "./value.ts";
-import { coreAttention, coreDot, coreGemm, coreRmsnorm, coreSilu } from "./core.ts";
 
 function expectVec(value: Value, name: string): Vec {
   if (!isVec(value)) throw new Error(`${name} expects a vector`);
@@ -20,6 +38,36 @@ function rowsOf(value: Value, name: string): Vec[] {
     throw new Error(`${name} expects a matrix of vectors`);
   }
   return value;
+}
+
+function packRows(rows: Vec[]): Float64Array {
+  const width = rows[0].data.length;
+  const out = new Float64Array(rows.length * width);
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].data.length !== width) throw new Error("rows differ in length");
+    out.set(rows[i].data, i * width);
+  }
+  return out;
+}
+
+function unpackRows(flat: Float64Array, cols: number): Vec[] {
+  const out: Vec[] = [];
+  for (let i = 0; i < flat.length; i += cols) out.push(freshVec(flat.subarray(i, i + cols)));
+  return out;
+}
+
+function promoted(left: DType, right: DType): DType {
+  return left === "f64" && right === "f64" ? "f64" : "f32";
+}
+
+function alongLast(tensor: Tensor, fn: (row: Float64Array) => Float64Array): Tensor {
+  const last = tensor.shape[tensor.shape.length - 1];
+  const flat = tensorToF64(tensor);
+  const out = new Float64Array(flat.length);
+  const rows = flat.length / last;
+  for (let r = 0; r < rows; r++) out.set(fn(flat.subarray(r * last, (r + 1) * last)), r * last);
+  const dtype: DType = tensor.dtype === "f64" ? "f64" : "f32";
+  return makeTensor(dtype, tensor.shape, out);
 }
 
 export function installKernels(def: (name: string, call: (args: Value[]) => Value) => void) {
@@ -100,23 +148,34 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
 
   def("softmax", (args) => {
     if (args.length !== 1) throw new Error("softmax() expects 1 argument(s)");
+    if (isTensor(args[0])) {
+      if (args[0].shape[args[0].shape.length - 1] === 0) throw new Error("softmax() expects a non-empty vector");
+      return alongLast(args[0], (row) => coreSoftmax(row));
+    }
     const vec = expectVec(args[0], "softmax()");
     if (vec.data.length === 0) throw new Error("softmax() expects a non-empty vector");
-    let max = vec.data[0];
-    for (const n of vec.data) if (n > max) max = n;
-    const data = new Float64Array(vec.data.length);
-    let sum = 0;
-    for (let i = 0; i < data.length; i++) {
-      data[i] = Math.exp(vec.data[i] - max);
-      sum += data[i];
-    }
-    if (sum === 0) throw new Error("softmax() could not normalize");
-    for (let i = 0; i < data.length; i++) data[i] /= sum;
-    return freshVec(data);
+    return freshVec(coreSoftmax(vec.data));
   });
 
   def("matmul", (args) => {
     if (args.length !== 2) throw new Error("matmul() expects 2 argument(s)");
+    if (isTensor(args[0]) || isTensor(args[1])) {
+      if (!isTensor(args[0]) || !isTensor(args[1])) throw new Error("matmul() tensor sides differ");
+      if (args[0].shape.length !== 2 || args[1].shape.length !== 2) throw new Error("matmul() expects rank-2 tensors");
+      if (args[0].shape[1] !== args[1].shape[0]) throw new Error("matmul() inner dimensions differ");
+      const rows = args[0].shape[0];
+      const inner = args[0].shape[1];
+      const cols = args[1].shape[1];
+      const dtype = promoted(args[0].dtype, args[1].dtype);
+      if (dtype === "f64") {
+        return makeTensor("f64", [rows, cols], coreGemmPacked(tensorToF64(args[0]), tensorToF64(args[1]), rows, inner, cols));
+      }
+      return makeTensor(
+        "f32",
+        [rows, cols],
+        cpuGemmF32(tensorToF32(args[0]), tensorToF32(args[1]), rows, inner, cols),
+      );
+    }
     const a = rowsOf(args[0], "matmul()");
     const b = rowsOf(args[1], "matmul()");
     const n = a[0].data.length;
@@ -128,14 +187,20 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     for (const row of b) {
       if (row.data.length !== p) throw new Error("matmul() rows differ in length");
     }
-    return coreGemm(
-      a.map((row) => row.data),
-      b.map((row) => row.data),
-    ).map((row) => freshVec(row));
+    return unpackRows(coreGemmPacked(packRows(a), packRows(b), a.length, n, p), p);
   });
 
   def("rmsnorm", (args) => {
     if (args.length < 1 || args.length > 2) throw new Error("rmsnorm() expects 1 to 2 argument(s)");
+    if (isTensor(args[0])) {
+      const vec = args[0];
+      const last = vec.shape[vec.shape.length - 1];
+      if (last === 0) throw new Error("rmsnorm() expects a non-empty vector");
+      const weight = args.length === 2 ? expectVec(args[1], "rmsnorm()") : null;
+      if (weight && weight.data.length !== last) throw new Error("rmsnorm() vectors differ in length");
+      const w = weight ? weight.data : new Float64Array(last).fill(1);
+      return alongLast(vec, (row) => coreRmsnorm(row, w, 1e-6));
+    }
     const vec = expectVec(args[0], "rmsnorm()");
     const weight = args.length === 2 ? expectVec(args[1], "rmsnorm()") : null;
     if (weight) same(vec, weight, "rmsnorm()");
@@ -146,15 +211,10 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
 
   def("gelu", (args) => {
     if (args.length !== 1) throw new Error("gelu() expects 1 argument(s)");
-    const gelu1 = (x: number) => {
-      const inner = 0.7978845608028654 * (x + 0.044715 * x * x * x);
-      return 0.5 * x * (1 + Math.tanh(inner));
-    };
     if (typeof args[0] === "number") return gelu1(args[0]);
+    if (isTensor(args[0])) return alongLast(args[0], (row) => coreGelu(row));
     const vec = expectVec(args[0], "gelu()");
-    const data = new Float64Array(vec.data.length);
-    for (let i = 0; i < data.length; i++) data[i] = gelu1(vec.data[i]);
-    return freshVec(data);
+    return freshVec(coreGelu(vec.data));
   });
 
   def("argmax", (args) => {
@@ -172,12 +232,37 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
       const x = args[0];
       return x / (1 + Math.exp(-x));
     }
+    if (isTensor(args[0])) return alongLast(args[0], (row) => coreSilu(row));
     const vec = expectVec(args[0], "silu()");
     return freshVec(coreSilu(vec.data));
   });
 
   def("attention", (args) => {
     if (args.length !== 3) throw new Error("attention() expects 3 argument(s)");
+    if (isTensor(args[0]) || isTensor(args[1]) || isTensor(args[2])) {
+      if (!isTensor(args[0]) || !isTensor(args[1]) || !isTensor(args[2])) {
+        throw new Error("attention() tensor sides differ");
+      }
+      const q = args[0];
+      const k = args[1];
+      const v = args[2];
+      if (q.shape.length !== 2 || k.shape.length !== 2 || v.shape.length !== 2) {
+        throw new Error("attention() expects rank-2 tensors");
+      }
+      if (q.shape[1] !== k.shape[1] || q.shape[1] !== v.shape[1] || k.shape[0] !== v.shape[0]) {
+        throw new Error("attention() rows differ in length");
+      }
+      if (q.shape[1] === 0) throw new Error("attention() expects a non-empty vector");
+      const out = coreAttentionPacked(
+        tensorToF64(q),
+        tensorToF64(k),
+        tensorToF64(v),
+        q.shape[0],
+        k.shape[0],
+        q.shape[1],
+      );
+      return makeTensor("f64", [q.shape[0], q.shape[1]], out);
+    }
     const q = rowsOf(args[0], "attention()");
     const k = rowsOf(args[1], "attention()");
     const v = rowsOf(args[2], "attention()");
@@ -192,10 +277,9 @@ export function installKernels(def: (name: string, call: (args: Value[]) => Valu
     width(q, "attention()");
     width(k, "attention()");
     width(v, "attention()");
-    return coreAttention(
-      q.map((row) => row.data),
-      k.map((row) => row.data),
-      v.map((row) => row.data),
-    ).map((row) => freshVec(row));
+    return unpackRows(
+      coreAttentionPacked(packRows(q), packRows(k), packRows(v), q.length, k.length, d),
+      d,
+    );
   });
 }

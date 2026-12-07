@@ -1,7 +1,9 @@
 import { AegisError } from "./errors.ts";
 import { emitJs } from "./jsemit.ts";
+import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
 import { parse } from "./parser.ts";
 import { rangeSpan, createBuiltins } from "./stdlib.ts";
+import { isTensor, readFlat, readTensorIndex, writeTensorIndex } from "./tensor.ts";
 import {
   applyBin,
   deepEqual,
@@ -17,8 +19,6 @@ import {
   type Value,
   type Vec,
 } from "./value.ts";
-
-const MAX_LINES = 400;
 
 export type JsOutcome = {
   ok: boolean;
@@ -65,9 +65,10 @@ function failIndex(message: string, line: number, col: number): never {
   throw new AegisError(message, line, col);
 }
 
-function createRuntime(permits: string[]) {
+function createRuntime(permits: string[], limits: Limits) {
   const lines: string[] = [];
-  const builtins = createBuiltins(new Set(permits));
+  const builtins = createBuiltins(new Set(permits), limits);
+  let depth = 0;
   const globals = new Map<string, Value>();
   const rt = {
     lines,
@@ -93,10 +94,19 @@ function createRuntime(permits: string[]) {
       throw new AegisError(message, line, col);
     },
     say(value: Value, line: number, col: number) {
-      if (lines.length >= MAX_LINES) {
+      if (lines.length >= limits.lines) {
         throw new AegisError("shield stopped the program — too much output", line, col);
       }
       lines.push(display(value, false));
+    },
+    enter(line: number, col: number) {
+      if (depth + 1 > limits.depth) {
+        throw new AegisError("shield stopped the program — call stack too deep", line, col);
+      }
+      depth += 1;
+    },
+    leave() {
+      depth -= 1;
     },
     get(name: string, line: number, col: number): Value {
       if (globals.has(name)) return globals.get(name) as Value;
@@ -168,6 +178,13 @@ function createRuntime(permits: string[]) {
         if (slot < 0 || slot >= target.data.length) failIndex("vector index out of range", line, col);
         return target.data[slot];
       }
+      if (isTensor(target)) {
+        try {
+          return readTensorIndex(target, index);
+        } catch (err) {
+          failIndex(err instanceof Error ? err.message : "tensor index out of range", line, col);
+        }
+      }
       if (typeof target === "string") {
         const slot = at(index, target.length);
         if (slot < 0 || slot >= target.length) failIndex("text index out of range", line, col);
@@ -191,6 +208,16 @@ function createRuntime(permits: string[]) {
         target.data[slot] = value;
         return;
       }
+      if (isTensor(target)) {
+        if (typeof value !== "number") failIndex("tensor slots hold numbers", line, col);
+        if (typeof index !== "number" || !Number.isInteger(index)) failIndex("tensor index must be an integer", line, col);
+        try {
+          writeTensorIndex(target, index, value);
+        } catch (err) {
+          failIndex(err instanceof Error ? err.message : "tensor index out of range", line, col);
+        }
+        return;
+      }
       if (!Array.isArray(target)) failIndex("only lists can be updated by index", line, col);
       if (typeof index !== "number" || !Number.isInteger(index)) {
         failIndex("list index must be an integer", line, col);
@@ -204,7 +231,7 @@ function createRuntime(permits: string[]) {
         if (typeof start !== "number" || !Number.isInteger(start)) throw new Error("range() expects an integer");
         if (typeof end !== "number" || !Number.isInteger(end)) throw new Error("range() expects an integer");
         if (typeof step !== "number" || !Number.isInteger(step)) throw new Error("range() expects an integer");
-        const count = rangeSpan(start, end, step);
+        const count = rangeSpan(start, end, step, limits.range);
         let maxAbs = Math.max(Math.abs(start), Math.abs(end), Math.abs(step));
         let exact =
           Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(step);
@@ -230,17 +257,25 @@ function createRuntime(permits: string[]) {
         for (const item of value.data) out.push(item);
         return out;
       }
-      throw new AegisError("for expects a list, text, or vector", line, col);
+      if (isTensor(value)) {
+        if (value.shape.length !== 1) {
+          throw new AegisError("for expects a list, text, vector, or rank-1 tensor", line, col);
+        }
+        const out: number[] = [];
+        for (let i = 0; i < value.shape[0]; i++) out.push(readFlat(value, i));
+        return out;
+      }
+      throw new AegisError("for expects a list, text, vector, or rank-1 tensor", line, col);
     },
   };
   return rt;
 }
 
-export function executeJs(source: string, permits: string[]): JsOutcome {
-  const rt = createRuntime(permits);
+export function executeJs(source: string, permits: string[], limits: Limits = DEFAULT_LIMITS): JsOutcome {
+  const rt = createRuntime(permits, limits);
   let main: () => void;
   try {
-    const code = emitJs(parse(source));
+    const code = emitJs(parse(source), limits);
     main = new Function("rt", `"use strict";\n${code}\nreturn __main;\n`)(rt) as () => void;
   } catch (error) {
     return { ok: false, lines: rt.lines, steps: rt.steps, error };

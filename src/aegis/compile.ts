@@ -1,4 +1,5 @@
 import type { Expr, Stmt } from "./ast.ts";
+import { absorbPermit, freshLimits, type Limits } from "./limits.ts";
 import { AegisError } from "./errors.ts";
 import { parse } from "./parser.ts";
 import { applyBin, freshVec, isVec, negVec, truthy, typeOf, type Value } from "./value.ts";
@@ -153,6 +154,7 @@ export type Chunk = {
 export type Compiled = {
   chunk: Chunk;
   permits: string[];
+  limits: Limits;
   proved: number;
   live: number;
 };
@@ -166,14 +168,16 @@ export function compile(source: string): Compiled {
   const stats: Stats = { proved: 0, live: 0 };
   const defined = new Set<string>();
   const permits = new Set<string>();
+  const limits = freshLimits();
   const fusionBlocked = program.some(
     (stmt) => (stmt.type === "let" || stmt.type === "fn") && stmt.name === "range",
   );
-  const main = new Compiler(null, 0, null, stats, defined, permits, fusionBlocked);
+  const main = new Compiler(null, 0, null, stats, defined, permits, limits, fusionBlocked);
   main.compileProgram(program);
   return {
     chunk: main.chunk,
     permits: [...permits],
+    limits,
     proved: stats.proved,
     live: stats.live,
   };
@@ -201,6 +205,7 @@ class Compiler {
   private readonly stats: Stats;
   private readonly defined: Set<string>;
   private readonly permits: Set<string>;
+  private readonly limits: Limits;
   private readonly fusionBlocked: boolean;
   private readonly locals: Local[] = [];
   private captured = new Set<string>();
@@ -219,12 +224,14 @@ class Compiler {
     stats: Stats,
     defined: Set<string>,
     permits: Set<string>,
+    limits: Limits,
     fusionBlocked: boolean,
   ) {
     this.parent = parent;
     this.stats = stats;
     this.defined = defined;
     this.permits = permits;
+    this.limits = limits;
     this.fusionBlocked = fusionBlocked;
     this.chunk = {
       name,
@@ -265,6 +272,7 @@ class Compiler {
       this.stats,
       this.defined,
       this.permits,
+      this.limits,
       this.fusionBlocked,
     );
     child.line = line;
@@ -539,10 +547,7 @@ class Compiler {
   }
 
   private compilePermit(stmt: Extract<Stmt, { type: "permit" }>) {
-    if (this.permits.has(stmt.name)) {
-      throw new AegisError(`permit '${stmt.name}' is already open`, stmt.line, stmt.col);
-    }
-    this.permits.add(stmt.name);
+    absorbPermit(this.limits, this.permits, stmt);
   }
 
   private enterScope(stmts: Stmt[]) {

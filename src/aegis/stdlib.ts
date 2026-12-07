@@ -1,11 +1,24 @@
+import { decodeBundle, decodeCheckpoint, encodeBundle, encodeCheckpoint } from "./checkpoint.ts";
+import { readBytes, readText, writeBytes, writeText } from "./files.ts";
+import { callForeign } from "./foreign.ts";
 import { installKernels } from "./kernel.ts";
+import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
+import {
+  isDType,
+  isTensor,
+  makeTensor,
+  tensorAt,
+  tensorPut,
+  zerosTensor,
+  type DType,
+} from "./tensor.ts";
 import { isProfile, modelFrom, step } from "./train.ts";
 import { decode, encode, isVocab, trainVocab } from "./tokenizer.ts";
 import { type Value, deepEqual, display, isVec, typeOf } from "./value.ts";
 
 export const RANGE_CAP = 100_000;
 
-export function rangeSpan(start: number, end: number, step: number) {
+export function rangeSpan(start: number, end: number, step: number, cap = RANGE_CAP) {
   if (!Number.isInteger(start) || !Number.isInteger(end) || !Number.isInteger(step)) {
     throw new Error("range() expects an integer");
   }
@@ -16,7 +29,7 @@ export function rangeSpan(start: number, end: number, step: number) {
   } else if (start > end) {
     count = Math.ceil((start - end) / -step);
   }
-  if (!Number.isFinite(count) || count > RANGE_CAP) throw new Error("range() is too large");
+  if (!Number.isFinite(count) || count > cap) throw new Error("range() is too large");
   return count;
 }
 
@@ -61,7 +74,7 @@ function indexAt(length: number, index: number): number {
   return index < 0 ? length + index : index;
 }
 
-export function createBuiltins(permits: Set<string>): Map<string, Value> {
+export function createBuiltins(permits: Set<string>, limits: Limits = DEFAULT_LIMITS): Map<string, Value> {
   const builtins = new Map<string, Value>();
 
   const def = (name: string, effect: string | null, call: (args: Value[]) => Value) => {
@@ -83,7 +96,8 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
     const value = args[0];
     if (typeof value === "string" || Array.isArray(value)) return value.length;
     if (isVec(value)) return value.data.length;
-    throw new Error("len() expects text, a list, or a vector");
+    if (isTensor(value)) return value.storage.length;
+    throw new Error("len() expects text, a list, a vector, or a tensor");
   });
 
   def("str", null, (args) => {
@@ -158,7 +172,7 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
       end = expectInt(args[1], "range()");
       step = expectInt(args[2], "range()");
     }
-    rangeSpan(start, end, step);
+    rangeSpan(start, end, step, limits.range);
     const out: number[] = [];
     if (step > 0) {
       for (let n = start; n < end; n += step) out.push(n);
@@ -255,7 +269,7 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
 
   def("trainVocab", null, (args) => {
     expectArity("trainVocab", args, 2);
-    return trainVocab(expectText(args[0], "trainVocab()"), expectInt(args[1], "trainVocab()"));
+    return trainVocab(expectText(args[0], "trainVocab()"), expectInt(args[1], "trainVocab()"), limits.merges);
   });
 
   def("encode", null, (args) => {
@@ -279,8 +293,8 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
   def("initModel", null, (args) => {
     expectArity("initModel", args, 2);
     const dim = expectInt(args[1], "initModel()");
-    if (isVocab(args[0])) return modelFrom(args[0], dim);
-    if (typeof args[0] === "number") return modelFrom(expectInt(args[0], "initModel()"), dim);
+    if (isVocab(args[0])) return modelFrom(args[0], dim, limits.dim);
+    if (typeof args[0] === "number") return modelFrom(expectInt(args[0], "initModel()"), dim, limits.dim);
     throw new Error("initModel() expects a vocab or a size");
   });
 
@@ -297,7 +311,124 @@ export function createBuiltins(permits: Set<string>): Map<string, Value> {
     return step(args[0], ids, lr);
   });
 
+  def("tensor", null, (args) => {
+    if (args.length < 2 || args.length > 3) throw new Error("tensor() expects 2 to 3 argument(s)");
+    const shape = shapeOf(args[0]);
+    const data = flatNumbers(args[1], "tensor()");
+    const dtype = args.length === 3 ? dtypeOf(args[2]) : "f64";
+    return makeTensor(dtype, shape, data);
+  });
+
+  def("zeros", null, (args) => {
+    if (args.length < 1 || args.length > 2) throw new Error("zeros() expects 1 to 2 argument(s)");
+    const dtype = args.length === 2 ? dtypeOf(args[1]) : "f64";
+    return zerosTensor(dtype, shapeOf(args[0]));
+  });
+
+  def("shape", null, (args) => {
+    expectArity("shape", args, 1);
+    if (!isTensor(args[0])) throw new Error("shape() expects a tensor");
+    return [...args[0].shape];
+  });
+
+  def("dtype", null, (args) => {
+    expectArity("dtype", args, 1);
+    if (!isTensor(args[0])) throw new Error("dtype() expects a tensor");
+    return args[0].dtype;
+  });
+
+  def("rank", null, (args) => {
+    expectArity("rank", args, 1);
+    if (!isTensor(args[0])) throw new Error("rank() expects a tensor");
+    return args[0].shape.length;
+  });
+
+  def("at", null, (args) => {
+    if (args.length < 2) throw new Error("at() expects a tensor and indexes");
+    if (!isTensor(args[0])) throw new Error("at() expects a tensor");
+    const indexes = args.slice(1).map((item, i) => expectInt(item, `at() index ${i + 1}`));
+    return tensorAt(args[0], indexes);
+  });
+
+  def("put", null, (args) => {
+    if (args.length < 3) throw new Error("put() expects a tensor, a number, and indexes");
+    if (!isTensor(args[0])) throw new Error("put() expects a tensor");
+    const value = expectNumber(args[1], "put()");
+    const indexes = args.slice(2).map((item, i) => expectInt(item, `put() index ${i + 1}`));
+    tensorPut(args[0], indexes, value);
+    return args[0];
+  });
+
+  def("readFile", "files", (args) => {
+    expectArity("readFile", args, 1);
+    return readText(expectText(args[0], "readFile()"));
+  });
+
+  def("writeFile", "files", (args) => {
+    expectArity("writeFile", args, 2);
+    writeText(expectText(args[0], "writeFile()"), expectText(args[1], "writeFile()"));
+    return null;
+  });
+
+  def("saveModel", "files", (args) => {
+    expectArity("saveModel", args, 2);
+    if (!isProfile(args[0])) throw new Error("saveModel() expects a profile");
+    writeBytes(expectText(args[1], "saveModel()"), encodeCheckpoint(args[0]));
+    return null;
+  });
+
+  def("loadModel", "files", (args) => {
+    expectArity("loadModel", args, 1);
+    return decodeCheckpoint(readBytes(expectText(args[0], "loadModel()")), limits);
+  });
+
+  def("saveTensor", "files", (args) => {
+    expectArity("saveTensor", args, 2);
+    if (!isTensor(args[0])) throw new Error("saveTensor() expects a tensor");
+    writeBytes(expectText(args[1], "saveTensor()"), encodeBundle([{ name: "w", tensor: args[0] }]));
+    return null;
+  });
+
+  def("loadTensor", "files", (args) => {
+    expectArity("loadTensor", args, 1);
+    const entries = decodeBundle(readBytes(expectText(args[0], "loadTensor()")));
+    if (entries.length !== 1) throw new Error("loadTensor() expects one tensor");
+    return entries[0].tensor;
+  });
+
+  def("foreign", "foreign", (args) => {
+    if (args.length < 1) throw new Error("foreign() expects a name");
+    const name = expectText(args[0], "foreign()");
+    return callForeign(name, args.slice(1));
+  });
+
   installKernels((name, call) => def(name, null, call));
 
   return builtins;
+}
+
+function shapeOf(value: Value): number[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 4) {
+    throw new Error("tensor shape must be a list of 1 to 4 integers");
+  }
+  return value.map((item, i) => {
+    if (typeof item !== "number" || !Number.isInteger(item) || item < 1) {
+      throw new Error(`tensor shape item ${i + 1} must be a positive integer`);
+    }
+    return item;
+  });
+}
+
+function flatNumbers(value: Value, name: string): number[] {
+  if (isVec(value)) return Array.from(value.data);
+  if (!Array.isArray(value)) throw new Error(`${name} expects a list of numbers`);
+  return value.map((item, i) => {
+    if (typeof item !== "number") throw new Error(`${name} item ${i + 1} must be a number`);
+    return item;
+  });
+}
+
+function dtypeOf(value: Value): DType {
+  if (typeof value !== "string" || !isDType(value)) throw new Error("dtype must be f64, f32, f16, or bf16");
+  return value;
 }

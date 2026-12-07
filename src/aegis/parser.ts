@@ -1,9 +1,9 @@
 import type { Expr, Stmt } from "./ast.ts";
 import { AegisError } from "./errors.ts";
 import { lex, type Token, type TokenType } from "./lexer.ts";
+import { capCeiling, isCapPermit, isEffectPermit } from "./limits.ts";
 
-const TYPES = new Set(["number", "text", "bool", "list", "fn", "null", "seal", "vec", "vocab", "profile"]);
-const PERMITS = new Set(["clock", "entropy"]);
+const TYPES = new Set(["number", "text", "bool", "list", "fn", "null", "seal", "vec", "tensor", "vocab", "profile"]);
 
 export function parse(source: string): Stmt[] {
   return new Parser(lex(source)).parse();
@@ -158,14 +158,26 @@ class Parser {
       throw new AegisError("'permit' is only allowed at the top level", tok.line, tok.col);
     }
     const name = this.consume("ident", "expected an effect name after permit");
-    if (!PERMITS.has(name.lexeme)) {
+    if (isCapPermit(name.lexeme)) {
+      const amountTok = this.consume("number", `expected a positive integer after permit ${name.lexeme}`);
+      const amount = amountTok.value;
+      const ceiling = capCeiling(name.lexeme) ?? 0;
+      if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 1) {
+        throw new AegisError(`permit ${name.lexeme} expects a positive integer`, amountTok.line, amountTok.col);
+      }
+      if (amount > ceiling) {
+        throw new AegisError(`permit ${name.lexeme} cannot exceed ${ceiling}`, amountTok.line, amountTok.col);
+      }
+      return { type: "permit", name: name.lexeme, amount, line: tok.line, col: tok.col };
+    }
+    if (!isEffectPermit(name.lexeme)) {
       throw new AegisError(
-        `unknown permit '${name.lexeme}' — clock or entropy`,
+        `unknown permit '${name.lexeme}' — clock, entropy, files, foreign, or a cap (steps, output, depth, range, dim, merges)`,
         name.line,
         name.col,
       );
     }
-    return { type: "permit", name: name.lexeme, line: tok.line, col: tok.col };
+    return { type: "permit", name: name.lexeme, amount: null, line: tok.line, col: tok.col };
   }
 
   private block(): Stmt[] {
