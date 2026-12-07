@@ -1,6 +1,7 @@
 import { type Chunk, type Compiled, compile, countOps, listing, Op } from "./compile.ts";
 import { AegisError } from "./errors.ts";
 import { executeJs } from "./jsrun.ts";
+import { runNative } from "./native-run.ts";
 import { deviceLine } from "./gpu.ts";
 import { rangeSpan, createBuiltins } from "./stdlib.ts";
 import { isTensor, readTensorIndex, writeTensorIndex } from "./tensor.ts";
@@ -38,6 +39,7 @@ export interface CoreProfile {
   permits: string[];
   listing: string[];
   device: string;
+  engine: "native" | "js";
 }
 
 export interface RunResult {
@@ -58,7 +60,7 @@ type Frame = {
   col: number;
 };
 
-export function runAegis(source: string): RunResult {
+export function runAegis(source: string, engine: "auto" | "js" | "native" = "auto"): RunResult {
   const started = performance.now();
   let compiled: Compiled;
   try {
@@ -66,7 +68,7 @@ export function runAegis(source: string): RunResult {
   } catch (err) {
     return finish(false, [], err, 0, started);
   }
-  const profile = (steps: number): CoreProfile => ({
+  const profile = (steps: number, which: "native" | "js"): CoreProfile => ({
     cycles: steps,
     instructions: countOps(compiled.chunk),
     proved: compiled.proved,
@@ -74,10 +76,26 @@ export function runAegis(source: string): RunResult {
     permits: compiled.permits,
     listing: listing(compiled.chunk, 5),
     device: deviceLine(),
+    engine: which,
   });
+  if (engine !== "js") {
+    const native = runNative(source);
+    const compileFailed = native?.error?.message === "native compile failed";
+    if (native && !compileFailed) {
+      if (native.ok) return finish(true, native.lines, null, native.steps, started, profile(native.steps, "native"));
+      const failure = native.error
+        ? new AegisError(native.error.message, native.error.line, native.error.col)
+        : new Error("native program failed");
+      return finish(false, native.lines, failure, native.steps, started, profile(native.steps, "native"));
+    }
+    if (engine === "native") {
+      const message = native?.error?.message ?? "this program has no native lowering";
+      return finish(false, [], new Error(message), 0, started, profile(0, "native"));
+    }
+  }
   const ran = executeJs(source, compiled.permits, compiled.limits);
-  if (ran.ok) return finish(true, ran.lines, null, ran.steps, started, profile(ran.steps));
-  return finish(false, ran.lines, ran.error, ran.steps, started, profile(ran.steps));
+  if (ran.ok) return finish(true, ran.lines, null, ran.steps, started, profile(ran.steps, "js"));
+  return finish(false, ran.lines, ran.error, ran.steps, started, profile(ran.steps, "js"));
 }
 
 function finish(
@@ -128,6 +146,7 @@ export class VM {
       permits: this.compiled.permits,
       listing: listing(this.compiled.chunk, 5),
       device: deviceLine(),
+      engine: "js",
     };
   }
 

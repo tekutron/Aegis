@@ -77,7 +77,7 @@ say step(model, ids)
 
 `trainVocab` learns byte-pair merges. `encode` and `decode` use that vocab. `initModel` builds a weight profile, and `step` runs one next-token pass and updates the weights in place. That is a training loop for a tiny model, not a trained language model.
 
-The host is the program you write. It keeps the shields, the permits, and the control flow. Number work goes through one door, [src/aegis/core.ts](src/aegis/core.ts). A loop that reads vector lanes compiles to raw arithmetic in that same host, so a dot written in Aegis does not call out. The named kernels call the numeric port. The GPU is a second door, and it is async: a synchronous program cannot wait on it, so `step` stays on the wasm or JavaScript port.
+The host is the program you write. It keeps the shields, the permits, and the control flow. On Node, a program the native backend can lower is compiled to C and executed directly: loops over buffers become C loops, a proved guard is one check in front of the loop, and the step, output, depth, and range caps live in that runtime. JavaScript remains the fallback for the browser studio and for programs that use closures or seals. The compiler itself is still TypeScript. A later compiler written in Aegis would emit the same C and be built by this one. The GPU stays an async door for large f32 products. A synchronous training step does not wait on it.
 
 ## Values
 

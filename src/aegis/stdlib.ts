@@ -122,6 +122,26 @@ export function createBuiltins(permits: Set<string>, limits: Limits = DEFAULT_LI
     return typeOf(args[0]);
   });
 
+  def("exp", null, (args) => {
+    expectArity("exp", args, 1);
+    return Math.exp(expectNumber(args[0], "exp()"));
+  });
+
+  def("log", null, (args) => {
+    expectArity("log", args, 1);
+    return Math.log(expectNumber(args[0], "log()"));
+  });
+
+  def("sqrt", null, (args) => {
+    expectArity("sqrt", args, 1);
+    return Math.sqrt(expectNumber(args[0], "sqrt()"));
+  });
+
+  def("tanh", null, (args) => {
+    expectArity("tanh", args, 1);
+    return Math.tanh(expectNumber(args[0], "tanh()"));
+  });
+
   def("abs", null, (args) => {
     expectArity("abs", args, 1);
     return Math.abs(expectNumber(args[0], "abs()"));
@@ -242,6 +262,28 @@ export function createBuiltins(permits: Set<string>, limits: Limits = DEFAULT_LI
     }
     if (Array.isArray(hay)) return hay.some((item) => deepEqual(item, args[1]));
     throw new Error("contains() expects text or a list");
+  });
+
+  def("chr", null, (args) => {
+    expectArity("chr", args, 1);
+    const n = expectInt(args[0], "chr()");
+    if (n < 0 || n > 255) throw new Error("chr() expects a byte");
+    return String.fromCharCode(n);
+  });
+
+  def("bytes", null, (args) => {
+    expectArity("bytes", args, 1);
+    const text = expectText(args[0], "bytes()");
+    const out: number[] = [];
+    for (let i = 0; i < text.length; i++) out.push(text.charCodeAt(i));
+    return out;
+  });
+
+  def("ints", null, (args) => {
+    expectArity("ints", args, 1);
+    const n = expectInt(args[0], "ints()");
+    if (n < 0 || n > 8_388_608) throw new Error("ints() is over the element cap");
+    return Array.from({ length: n }, () => 0);
   });
 
   def("hash", null, (args) => {

@@ -50,6 +50,10 @@ export function filesGranted(): boolean {
   return grant !== null;
 }
 
+export function fileGrant(): FileGrant | null {
+  return grant;
+}
+
 export function grantFiles(root: string, maxBytes = 1_048_576): FileGrant {
   const fs = nodeFs();
   const path = nodePath();
