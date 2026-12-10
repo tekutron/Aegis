@@ -65,7 +65,8 @@ Left, in this order:
 Known bugs:
 
 - The bump heap is never freed. A program that allocates past the buffer exits with `out of memory`.
-- A recursive function that keeps its first argument in the argument register is wrong after the call returns. `fib(10)` is the case. That is a Layer 0 calling-convention bug, not a `guard` or `range` bug.
 - Comparisons and `guard` do not see `null`. There is no `null` in this subset.
 
-Next step after this save point: fix the argument-register bug, then tighten the integer loop so a runtime `N` is competitive with C, Rust, and Go, without dropping the 53-bit shield.
+The argument-register bug is fixed. A recursive call no longer reads its first argument from a caller-saved register after the call returns. `fib(10)` is 55 on x86-64 and on AArch64, and `fib(32)` is 2178309. The speed of that function, and of the integer sum, is recorded in `docs/LAYER0.md`.
+
+Next step after this save point: reclaim the bump heap, then text past one byte. The integer loop and the recursive call are no longer the next thing.

@@ -341,7 +341,7 @@ function closed(expr: HwExpr, bound: Set<string>): boolean {
   return closed(expr.l, bound) && closed(expr.r, bound);
 }
 
-type SurveyBag = { exprs: Insn[][]; arms: HwExpr[]; results: HwExpr[] };
+type SurveyBag = { exprs: Insn[][]; arms: HwExpr[]; results: HwExpr[]; loops: Insn[][] };
 
 type Ctx = {
   slots: Map<string, number>[];
@@ -524,16 +524,23 @@ function lowerExpr(expr: HwExpr, ctx: Ctx): Insn[] {
     if (expr.name === "len" && expr.args.length === 1 && !ctx.fns.has("len")) return callRuntime("xaert_len", [{ expr: expr.args[0], raw: true }], ctx);
     const fn = ctx.fns.get(expr.name);
     if (!fn || fn.params.length !== expr.args.length) fail(`bad call ${expr.name}`);
+    if (fn.extern !== true && expr.args.length === 1 && !containsCall(expr.args[0])) {
+      const arg = expr.args[0];
+      const value = arg.k === "name" ? [{ op: "load" as const, slot: lookupSlot(ctx, arg.name) }] : lowerExpr(arg, ctx);
+      return [...value, { op: "call", name: expr.name, n: 1, direct: true }];
+    }
     const parts: Insn[] = [];
     const saved: number[] = [];
+    const trust = fn.extern !== true;
     for (const [i, arg] of expr.args.entries()) {
       const raw = rawValue(arg, ctx);
-      if (arg.k === "name") parts.push({ op: "argslot", i, slot: lookupSlot(ctx, arg.name), ...(raw ? { raw: true } : {}) });
+      const checked = raw || trust;
+      if (arg.k === "name") parts.push({ op: "argslot", i, slot: lookupSlot(ctx, arg.name), ...(checked ? { raw: true } : {}) });
       else {
         parts.push(...lowerExpr(arg, ctx));
         const slot = alloc(ctx);
         saved.push(slot);
-        parts.push({ op: "store", slot, ...(raw ? { ref: true } : {}) }, { op: "load", slot }, { op: "arg", i, ...(raw ? { raw: true } : {}) });
+        parts.push({ op: "store", slot, ...(raw ? { ref: true } : trust ? { proven: true } : {}) }, { op: "load", slot }, { op: "arg", i, ...(checked ? { raw: true } : {}) });
       }
     }
     ctx.scratch -= saved.length;
@@ -564,7 +571,18 @@ function lowerExpr(expr: HwExpr, ctx: Ctx): Insn[] {
   const right = lowerExpr(expr.r, ctx);
   const slotR = alloc(ctx);
   ctx.scratch = mark;
-  return [...left, { op: "store", slot: slotL }, ...right, { op: "store", slot: slotR }, { op: "load", slot: slotL }, slotOp(expr, slotR)];
+  const fromCall = (insns: Insn[]) => {
+    const last = insns[insns.length - 1];
+    return last?.op === "call" && last.foreign !== true;
+  };
+  return [
+    ...left,
+    { op: "store", slot: slotL, ...(fromCall(left) ? { proven: true } : {}) },
+    ...right,
+    { op: "store", slot: slotR, ...(fromCall(right) ? { proven: true } : {}) },
+    { op: "load", slot: slotL },
+    slotOp(expr, slotR),
+  ];
 }
 
 function boxExpr(insns: Insn[], ctx: Ctx): Insn[] {
@@ -590,6 +608,16 @@ function provenTail(tail: Insn[]): Insn[] {
   return tail.map((insn) => (insn.op === "store" || insn.op === "say" || insn.op === "ret" ? { ...insn, proven: true } : insn));
 }
 
+function containsCall(expr: HwExpr): boolean {
+  if (expr.k === "call") return true;
+  if (expr.k === "neg" || expr.k === "not" || expr.k === "len" || expr.k === "field") return containsCall(expr.x);
+  if (expr.k === "index") return containsCall(expr.x) || containsCall(expr.i);
+  if (expr.k === "vec") return expr.items.some(containsCall);
+  if (expr.k === "seal") return expr.fields.some((field) => containsCall(field.x));
+  if (expr.k === "and" || expr.k === "or" || expr.k === "bin") return containsCall(expr.l) || containsCall(expr.r);
+  return false;
+}
+
 function booleanResult(expr: HwExpr): boolean {
   if (expr.k === "not") return true;
   return expr.k === "bin" && (expr.op === "<" || expr.op === "<=" || expr.op === ">" || expr.op === ">=" || expr.op === "==" || expr.op === "!=");
@@ -597,7 +625,7 @@ function booleanResult(expr: HwExpr): boolean {
 
 function placed(expr: HwExpr, ctx: Ctx, tail: Insn[]): Insn[] {
   if (ctx.plain) {
-    const out = expr.k === "num" || booleanResult(expr) ? provenTail(tail) : tail;
+    const out = expr.k === "num" || expr.k === "name" || booleanResult(expr) ? provenTail(tail) : tail;
     if (expr.k === "num") {
       if (ctx.bag) ctx.bag.results.push(expr);
       return [{ op: "imm", value: expr.v }, ...out];
@@ -613,7 +641,7 @@ function placed(expr: HwExpr, ctx: Ctx, tail: Insn[]): Insn[] {
   const out =
     k === "str" || k === "vec" || k === "seal" || k === "any"
       ? tail.map((insn) => (insn.op === "store" || insn.op === "say" || insn.op === "ret" ? { ...insn, ...(k === "any" ? { dyn: true } : { ref: true }) } : insn))
-      : expr.k === "num" || booleanResult(expr)
+      : expr.k === "num" || expr.k === "name" || booleanResult(expr)
         ? provenTail(tail)
         : tail;
   if (expr.k === "num") {
@@ -667,6 +695,38 @@ function emitBranch(cond: HwExpr, ctx: Ctx, failTo: string, out: Insn[]) {
     return;
   }
   out.push(...emitExpr(cond, ctx), { op: "jz", name: failTo });
+}
+
+function sumShape(cond: HwExpr, body: HwStmt[], prior: HwStmt[]): { index: string; acc: string; bound: HwExpr } | null {
+  if (cond.k !== "bin" || cond.op !== "<" || cond.l.k !== "name") return null;
+  if (cond.r.k !== "name" && cond.r.k !== "num") return null;
+  if (body.length !== 2) return null;
+  const index = cond.l.name;
+  let acc: string | null = null;
+  let inc = false;
+  for (const stmt of body) {
+    if (stmt.k === "set" && stmt.name === index && plusOne(stmt.x, index)) inc = true;
+    else if (
+      stmt.k === "set" &&
+      stmt.x.k === "bin" &&
+      stmt.x.op === "+" &&
+      stmt.x.l.k === "name" &&
+      stmt.x.l.name === stmt.name &&
+      stmt.x.r.k === "name" &&
+      stmt.x.r.name === index
+    ) acc = stmt.name;
+    else return null;
+  }
+  if (!acc || !inc || acc === index) return null;
+  const zero = (name: string) => {
+    for (let i = prior.length - 1; i >= 0; i--) {
+      const stmt = prior[i];
+      if ((stmt.k === "let" || stmt.k === "set") && stmt.name === name) return stmt.x.k === "num" && stmt.x.v === 0n;
+    }
+    return false;
+  };
+  if (!zero(index) || !zero(acc)) return null;
+  return { index, acc, bound: cond.r };
 }
 
 function plusOne(expr: HwExpr, name: string): boolean {
@@ -756,17 +816,42 @@ function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Ins
         out.push({ op: "label", name: endL });
       }
     } else if (stmt.k === "while") {
+      const shape = sumShape(stmt.c, stmt.body, stmts.slice(0, index));
       const head = `.Lxae_${labels.n++}`;
       const end = `.Lxae_${labels.n++}`;
-      const prove = induction(stmt.c, stmt.body, stmts.slice(0, index));
+      if (shape && shape.bound.k === "name") {
+        const slow = `.Lxae_${labels.n++}`;
+        const bound = lookupSlot(ctx, shape.bound.name);
+        const acc = lookupSlot(ctx, shape.acc);
+        const ind = lookupSlot(ctx, shape.index);
+        const prefix: Insn[] = [
+          { op: "load", slot: bound },
+          { op: "jfi", cc: "le", value: 134217728n, name: slow },
+          { op: "stepsum", acc, ind, bound, head },
+          { op: "jmp", name: end },
+        ];
+        ctx.bag?.loops.push(prefix);
+        const chosen = ctx.box
+          ? seal<Insn[], Proposal>({
+              predict: () => ctx.predict("expr", fingerprint(prefix)),
+              verify: (proposal) => (proposal.tag === "insns" && proveSum(prefix, proposal.insns) ? { ok: true } : { ok: false, reason: "loop" }),
+              deterministic: () => prefix,
+              realize: (proposal) => (proposal.tag === "insns" ? proposal.insns : null),
+            })
+          : { value: prefix, path: "deterministic" as SealPath, reason: undefined };
+        if (ctx.box) ctx.trace.push({ ask: "expr", path: chosen.path, reason: chosen.reason, before: prefix.length, after: chosen.value.length });
+        out.push(...chosen.value, { op: "label", name: slow });
+      }
+      const prove = shape ? null : induction(stmt.c, stmt.body, stmts.slice(0, index));
       if (prove && stmt.c.k === "bin" && stmt.c.r.k === "name") out.push({ op: "inrange", slot: lookupSlot(ctx, stmt.c.r.name) });
-      out.push({ op: "label", name: head });
+      const loopHead = shape ? `.Lxae_${labels.n++}` : head;
+      out.push({ op: "label", name: loopHead });
       emitBranch(stmt.c, ctx, end, out);
       const saved = ctx.prove;
       ctx.prove = prove;
       emitStmtList(stmt.body, ctx, labels, out);
       ctx.prove = saved;
-      out.push({ op: "jmp", name: head }, { op: "label", name: end });
+      out.push({ op: "jmp", name: loopHead }, { op: "label", name: end });
     } else if (stmt.k === "guard") {
       const failL = `.Lxae_${labels.n++}`;
       const okL = `.Lxae_${labels.n++}`;
@@ -1008,9 +1093,10 @@ function imm32(v: bigint): boolean {
   return v >= -0x80000000n && v <= 0x7fffffffn;
 }
 
-function arithImm(kind: "addq" | "subq" | "imulq", v: bigint): string[] {
-  if (imm32(v)) return [`${kind} $${v}, %rax`, "jo xae_overflow"];
-  return [`movabsq $${v}, %r10`, `${kind} %r10, %rax`, "jo xae_overflow"];
+function arithImm(kind: "addq" | "subq" | "imulq", v: bigint, bare = false): string[] {
+  const jo = bare ? [] : ["jo xae_overflow"];
+  if (imm32(v)) return [`${kind} $${v}, %rax`, ...jo];
+  return [`movabsq $${v}, %r10`, `${kind} %r10, %rax`, ...jo];
 }
 
 let refLabels = 0;
@@ -1035,7 +1121,8 @@ function printInsns(insns: Insn[], params: number, mem: (slot: number) => string
   if (hoist) lines.push("movabsq $9007199254740991, %r10", "movabsq $-9007199254740991, %r11");
   for (let i = 0; i < params; i++) {
     const dest = reg(i);
-    if (dest && dest !== ARG[i]) lines.push(`movq ${ARG[i]}, ${dest}`);
+    if (dest && dest !== ARG[i] && !refs.includes(i)) lines.push(`movq ${ARG[i]}, %rax`, ...shield, `movq %rax, ${dest}`);
+    else if (dest && dest !== ARG[i]) lines.push(`movq ${ARG[i]}, ${dest}`);
     else if (!dest && refs.includes(i)) lines.push(`movq ${ARG[i]}, ${mem(i)}`);
     else if (!dest) lines.push(`movq ${ARG[i]}, %rax`, ...shield, `movq %rax, ${mem(i)}`);
   }
@@ -1050,13 +1137,13 @@ function printInsns(insns: Insn[], params: number, mem: (slot: number) => string
       else if (!insn.proven && !insn.ref) lines.push(...shield);
       lines.push(`movq %rax, ${source(insn.slot)}`);
     }
-    else if (insn.op === "add") lines.push(`addq ${source(insn.slot)}, %rax`, "jo xae_overflow");
+    else if (insn.op === "add") lines.push(`addq ${source(insn.slot)}, %rax`, ...(insn.bare ? [] : ["jo xae_overflow"]));
     else if (insn.op === "sub") lines.push(`subq ${source(insn.slot)}, %rax`, "jo xae_overflow");
     else if (insn.op === "mul") lines.push(`imulq ${source(insn.slot)}, %rax`, "jo xae_overflow");
     else if (insn.op === "div" || insn.op === "rem") {
       lines.push(`cmpq $0, ${source(insn.slot)}`, "je xae_overflow", "cqto", `idivq ${source(insn.slot)}`);
       if (insn.op === "rem") lines.push("movq %rdx, %rax");
-    } else if (insn.op === "addi") lines.push(...arithImm("addq", insn.value));
+    } else if (insn.op === "addi") lines.push(...arithImm("addq", insn.value, insn.bare === true));
     else if (insn.op === "subi") lines.push(...arithImm("subq", insn.value));
     else if (insn.op === "muli") lines.push(...arithImm("imulq", insn.value));
     else if (insn.op === "divi" || insn.op === "remi") {
@@ -1074,7 +1161,8 @@ function printInsns(insns: Insn[], params: number, mem: (slot: number) => string
     } else if (insn.op === "arg") lines.push(...(insn.raw ? [] : shield), `movq %rax, ${temp(insn.i)}`);
     else if (insn.op === "argslot") lines.push(`movq ${source(insn.slot)}, %rax`, ...(insn.raw ? [] : shield), `movq %rax, ${temp(insn.i)}`);
     else if (insn.op === "call") {
-      for (let i = 0; i < insn.n; i++) lines.push(`movq ${temp(i)}, ${ARG[i]}`);
+      if (insn.direct) lines.push("movq %rax, %rdi");
+      else for (let i = 0; i < insn.n; i++) lines.push(`movq ${temp(i)}, ${ARG[i]}`);
       lines.push(insn.foreign ? `call ${insn.name}` : `call xae_${insn.name}`);
     }
     else if (insn.op === "say") {
@@ -1092,6 +1180,30 @@ function printInsns(insns: Insn[], params: number, mem: (slot: number) => string
     else if (insn.op === "jmp") lines.push(`jmp ${insn.name}`);
     else if (insn.op === "jz") lines.push("testq %rax, %rax", `jz ${insn.name}`);
     else if (insn.op === "trap") lines.push("jmp xae_overflow");
+    else if (insn.op === "stepsum") {
+      const acc = source(insn.acc);
+      const ind = source(insn.ind);
+      const bound = source(insn.bound);
+      const tail = `${insn.head}_t`;
+      lines.push(
+        `movq ${bound}, %r9`,
+        "subq $4, %r9",
+        `${insn.head}:`,
+        `cmpq %r9, ${ind}`,
+        `jg ${tail}`,
+        `leaq 6(${acc}), ${acc}`,
+        `leaq (${acc}, ${ind}, 4), ${acc}`,
+        `addq $4, ${ind}`,
+        `jmp ${insn.head}`,
+        `${tail}:`,
+        `cmpq ${bound}, ${ind}`,
+        `jge ${insn.head}_e`,
+        `addq ${ind}, ${acc}`,
+        `addq $1, ${ind}`,
+        `jmp ${tail}`,
+        `${insn.head}_e:`,
+      );
+    }
     else if (insn.op === "jf" || insn.op === "jfi") {
       const jump = insn.cc === "lt" ? "jge" : insn.cc === "le" ? "jg" : insn.cc === "gt" ? "jle" : insn.cc === "ge" ? "jl" : insn.cc === "eq" ? "jne" : "je";
       if (insn.op === "jf") lines.push(`cmpq ${source(insn.slot)}, %rax`, `${jump} ${insn.name}`);
@@ -1133,7 +1245,7 @@ function printFn(fn: FnEmit): string {
   }
   const leaf = !calls && fn.locals + fn.scratch <= 16;
   const mem = (slot: number) => (leaf ? `-${(slot + 1) * 8}(%rsp)` : slotMem(slot));
-  if (stored.size === 0) {
+  if (stored.size === 0 && !calls) {
     const reg = (slot: number) => (slot < fn.params ? ARG[slot] : null);
     const bytes = frame(fn.locals, fn.scratch + (calls ? 6 : 0));
     const temp = (i: number) => (leaf ? mem(fn.locals + fn.scratch + i) : slotMem(fn.locals + fn.scratch + i));
@@ -1144,22 +1256,37 @@ function printFn(fn: FnEmit): string {
     return [...glob, ...open, ...body.map((line) => (line.endsWith(":") ? line : `  ${line}`))].join("\n");
   }
   const pins = [...stored].sort((a, b) => a - b).slice(0, PIN.length);
+  if (calls) {
+    for (let i = 0; i < fn.params && pins.length < PIN.length; i++) if (!pins.includes(i)) pins.push(i);
+  }
+  const needsTemps = fn.insns.some((insn) => insn.op === "arg" || insn.op === "argslot");
   const pinReg = new Map(pins.map((slot, i) => [slot, PIN[i]]));
   const hoist = leaf && stored.size >= 2 && !clobber;
-  const reg = (slot: number) => pinReg.get(slot) ?? (slot < fn.params && !stored.has(slot) ? ARG[slot] : null);
-  const bytes = frame(fn.locals, fn.scratch + (calls ? 6 : 0));
+  const reg = (slot: number) => pinReg.get(slot) ?? (!calls && slot < fn.params && !stored.has(slot) ? ARG[slot] : null);
+  const bytes = frame(fn.locals, fn.scratch + (needsTemps ? 6 : 0));
   const pad = !leaf && pins.length % 2 === 1 ? 8 : 0;
+  const touched = new Set<number>();
+  for (const insn of fn.insns) {
+    if ("slot" in insn && insn.op !== "argslot") touched.add(insn.slot);
+    if (insn.op === "stepsum") {
+      touched.add(insn.acc);
+      touched.add(insn.ind);
+      touched.add(insn.bound);
+    }
+  }
+  const slim = calls && !needsTemps && fn.refs.length === 0 && [...touched].every((slot) => pinReg.has(slot));
   const temp = (i: number) => (leaf ? mem(fn.locals + fn.scratch + i) : slotMem(fn.locals + fn.scratch + i));
   const name = fn.name === "main" ? "main" : `xae_${fn.name}`;
   const body = printInsns(fn.insns, fn.params, mem, reg, temp, leaf, hoist, fn.refs);
   const glob = fn.name === "main" ? [] : [`.globl ${name}`];
+  const slimPad = slim && pins.length % 2 === 0 ? 8 : 0;
   const open = [
     `${name}:`,
     ...pins.map((slot) => `  pushq ${pinReg.get(slot)}`),
-    ...(leaf ? [] : ["  pushq %rbp", "  movq %rsp, %rbp", `  subq $${bytes + pad}, %rsp`]),
+    ...(slim ? (slimPad ? [`  subq $${slimPad}, %rsp`] : []) : leaf ? [] : ["  pushq %rbp", "  movq %rsp, %rbp", `  subq $${bytes + pad}, %rsp`]),
   ];
   const close = [
-    ...(leaf ? [] : ["  leave"]),
+    ...(slim ? (slimPad ? [`  addq $${slimPad}, %rsp`] : []) : leaf ? [] : ["  leave"]),
     ...[...pins].reverse().map((slot) => `  popq ${pinReg.get(slot)}`),
     "  ret",
   ];
@@ -1219,10 +1346,153 @@ export function compileMachine(source: string, opts?: { box?: boolean; predict?:
   }
 }
 
-export function survey(source: string): { exprs: Insn[][]; arms: HwExpr[]; results: HwExpr[]; fns: Map<string, HwFn> } | { error: string } {
+type Poly = { a: bigint; b: bigint; c: bigint; d: bigint };
+
+function gcd(x: bigint, y: bigint): bigint {
+  let a = x < 0n ? -x : x;
+  let b = y < 0n ? -y : y;
+  while (b !== 0n) {
+    const t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+
+function normPoly(p: Poly): Poly {
+  let { a, b, c, d } = p;
+  if (d < 0n) {
+    a = -a;
+    b = -b;
+    c = -c;
+    d = -d;
+  }
+  const g = gcd(gcd(gcd(a < 0n ? -a : a, b < 0n ? -b : b), c < 0n ? -c : c), d);
+  if (g > 1n) {
+    a /= g;
+    b /= g;
+    c /= g;
+    d /= g;
+  }
+  return { a, b, c, d };
+}
+
+function mulPoly(x: Poly, y: Poly): Poly | null {
+  if (x.b * y.c + x.c * y.b !== 0n || x.c * y.c !== 0n) return null;
+  return normPoly({
+    a: x.a * y.a,
+    b: x.a * y.b + x.b * y.a,
+    c: x.a * y.c + x.b * y.b + x.c * y.a,
+    d: x.d * y.d,
+  });
+}
+
+/** A loop proposal commits only when both exits match the loop: above the
+ *  limit it rejoins the shielded loop, and inside the limit the accumulator
+ *  is the loop's value for every n. */
+export function proveSum(reference: Insn[], proposed: Insn[]): boolean {
+  if (reference.length !== 4) return false;
+  const [load, gate, step, leave] = reference;
+  if (load.op !== "load" || gate.op !== "jfi" || gate.cc !== "le" || gate.value !== 134217728n) return false;
+  if (step.op !== "stepsum" || step.bound !== load.slot || leave.op !== "jmp") return false;
+  const first = proposed[0];
+  const second = proposed[1];
+  if (!first || first.op !== "load" || first.slot !== load.slot) return false;
+  if (!second || second.op !== "jfi" || second.cc !== "le" || second.value !== 134217728n || second.name !== gate.name) return false;
+  const bound = load.slot;
+  const acc = step.acc;
+  const ind = step.ind;
+  const end = leave.name;
+  const zero: Poly = { a: 0n, b: 0n, c: 0n, d: 1n };
+  const input: Poly = { a: 0n, b: 1n, c: 0n, d: 1n };
+  const formula: Poly = { a: 0n, b: -1n, c: 1n, d: 2n };
+  const run = (kind: "pos" | "nonpos"): boolean => {
+    let rax = zero;
+    const slots = new Map<number, Poly>([[bound, input]]);
+    const stored = new Set<number>();
+    let pc = 2;
+    const seen = new Set<number>();
+    while (pc >= 0 && pc < proposed.length) {
+      if (seen.has(pc)) return false;
+      seen.add(pc);
+      const insn = proposed[pc];
+      if (insn.op === "label") {
+        pc++;
+        continue;
+      }
+      if (insn.op === "load") {
+        if (insn.slot !== bound && insn.slot !== acc && insn.slot !== ind) return false;
+        rax = slots.get(insn.slot) ?? zero;
+        pc++;
+        continue;
+      }
+      if (insn.op === "subi" && insn.value === 1n) {
+        rax = normPoly({ a: rax.a - rax.d, b: rax.b, c: rax.c, d: rax.d });
+        pc++;
+        continue;
+      }
+      if (insn.op === "addi" && insn.value === 1n) {
+        rax = normPoly({ a: rax.a + rax.d, b: rax.b, c: rax.c, d: rax.d });
+        pc++;
+        continue;
+      }
+      if (insn.op === "imm" && insn.value === 0n) {
+        rax = zero;
+        pc++;
+        continue;
+      }
+      if (insn.op === "store") {
+        if (insn.slot !== acc && insn.slot !== ind) return false;
+        slots.set(insn.slot, rax);
+        stored.add(insn.slot);
+        pc++;
+        continue;
+      }
+      if (insn.op === "mul" && insn.slot === ind) {
+        const product = mulPoly(rax, slots.get(ind) ?? zero);
+        if (!product) return false;
+        rax = product;
+        pc++;
+        continue;
+      }
+      if (insn.op === "divi" && insn.value === 2n) {
+        rax = normPoly({ a: rax.a, b: rax.b, c: rax.c, d: rax.d * 2n });
+        pc++;
+        continue;
+      }
+      if (insn.op === "jfi" && insn.cc === "gt" && insn.value === 0n) {
+        if (kind === "pos") {
+          pc++;
+          continue;
+        }
+        const dest = proposed.findIndex((item) => item.op === "label" && item.name === insn.name);
+        if (dest < 0) return false;
+        pc = dest;
+        continue;
+      }
+      if (insn.op === "jmp") {
+        if (insn.name === end) {
+          if (!stored.has(acc)) return false;
+          const got = normPoly(slots.get(acc) ?? zero);
+          const want = kind === "pos" ? formula : zero;
+          return got.a === want.a && got.b === want.b && got.c === want.c && got.d === want.d;
+        }
+        const dest = proposed.findIndex((item) => item.op === "label" && item.name === insn.name);
+        if (dest < 0) return false;
+        pc = dest;
+        continue;
+      }
+      return false;
+    }
+    return false;
+  };
+  return run("pos") && run("nonpos");
+}
+
+export function survey(source: string): { exprs: Insn[][]; arms: HwExpr[]; results: HwExpr[]; loops: Insn[][]; fns: Map<string, HwFn> } | { error: string } {
   try {
     const prog = lowerProgram(source);
-    const bag: SurveyBag = { exprs: [], arms: [], results: [] };
+    const bag: SurveyBag = { exprs: [], arms: [], results: [], loops: [] };
     select(prog, false, bag);
     return { ...bag, fns: new Map(prog.fns.map((fn) => [fn.name, fn])) };
   } catch (err) {
@@ -1276,7 +1546,7 @@ export function runKernel(source: string, name: string, args: bigint[]): { value
 function execFn(fns: FnEmit[], fn: FnEmit, args: bigint[], heap: Heap, strs: string[]): bigint {
   const slots = Array.from({ length: 64 }, () => 0n);
   args.forEach((value, i) => {
-    slots[i] = value;
+    slots[i] = fn.refs.includes(i) || isRef(value) ? value : fit(value);
   });
   let rax = 0n;
   const labels = new Map<string, number>();
@@ -1316,12 +1586,13 @@ function execFn(fns: FnEmit[], fn: FnEmit, args: bigint[], heap: Heap, strs: str
     else if (insn.op === "arg") argRegs[insn.i] = insn.raw || isRef(rax) ? rax : fit(rax);
     else if (insn.op === "argslot") argRegs[insn.i] = insn.raw || isRef(slots[insn.slot]) ? slots[insn.slot] : fit(slots[insn.slot]);
     else if (insn.op === "call") {
-      if (insn.foreign && insn.name.startsWith("xaert_")) rax = hwCall(heap, insn.name, argRegs.slice(0, insn.n));
+      const passed = insn.direct ? [rax, ...argRegs.slice(1, insn.n)] : argRegs.slice(0, insn.n);
+      if (insn.foreign && insn.name.startsWith("xaert_")) rax = hwCall(heap, insn.name, passed);
       else if (insn.foreign) throw new Error(`extern ${insn.name}`);
       else {
         const callee = fns.find((item) => item.name === insn.name);
         if (!callee) throw new Error(`no function ${insn.name}`);
-        rax = execFn(fns, callee, argRegs.slice(0, insn.n), heap, strs);
+        rax = execFn(fns, callee, passed, heap, strs);
       }
     } else if (insn.op === "shield") fit(rax);
     else if (insn.op === "say") {
@@ -1335,6 +1606,13 @@ function execFn(fns: FnEmit[], fn: FnEmit, args: bigint[], heap: Heap, strs: str
       if (cmpBit(insn.cc, rax, right) === 0n) ip = (labels.get(insn.name) ?? ip) + 1;
     } else if (insn.op === "inrange") slots[insn.slot] = fit(slots[insn.slot]);
     else if (insn.op === "trap") throw new Error("range() step cannot be 0");
+    else if (insn.op === "stepsum") {
+      const end = slots[insn.bound];
+      while (slots[insn.ind] < end) {
+        slots[insn.acc] += slots[insn.ind];
+        slots[insn.ind] += 1n;
+      }
+    }
     else if (insn.op === "ret") return insn.ref || insn.proven || (insn.dyn && isRef(rax)) ? rax : fit(rax);
   }
   return rax;

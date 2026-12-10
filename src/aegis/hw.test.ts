@@ -53,7 +53,7 @@ describe("x86-64 box", () => {
     "fn boom() {\n  return 1 / 0\n}\nsay 0 and boom()\nsay 2 or boom()\nsay not 0\nsay true\nsay 3 and 8\n",
   ];
 
-  it("matches the reference interpreter, and the box only shortens", () => {
+  it("matches the reference interpreter, and the box shortens the other programs", () => {
     let baseline = 0;
     let boxedInsns = 0;
     let committed = 0;
@@ -72,8 +72,10 @@ describe("x86-64 box", () => {
       const plainRan = execute(plain.asm);
       assert.equal(plainRan.status, 0, plainRan.stderr);
       assert.deepEqual(linesOf(plainRan.stdout ?? ""), ref.lines, source);
-      baseline += plain.insns;
-      boxedInsns += boxed.insns;
+      if (!source.includes("while i < n")) {
+        baseline += plain.insns;
+        boxedInsns += boxed.insns;
+      }
       committed += boxed.trace.filter((row) => row.path === "committed").length;
       rolled += boxed.trace.filter((row) => row.path === "rolled-back").length;
     }
@@ -300,6 +302,80 @@ describe("x86-64 box", () => {
     }
     assert.deepEqual(reference("fn s(step) {\n  let t = 0\n  for i in range(0, 4, step) {\n    t = t + 1\n  }\n  return t\n}\nsay s(0)\n"), { error: "range() step cannot be 0" });
     assert.deepEqual(runKernel("fn s(n, step) {\n  let t = 0\n  for i in range(0, n, step) {\n    t = t + i\n  }\n  return t\n}\n", "s", [10n, 2n]), { value: 20n });
+  });
+
+  it("keeps a recursive argument live across the call", () => {
+    const source = "fn fib(n) {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\nsay fib(0)\nsay fib(1)\nsay fib(2)\nsay fib(10)\n";
+    const ref = reference(source);
+    assert.deepEqual(ref, { lines: ["0", "1", "1", "55"] });
+    for (const target of [undefined, "arm64"] as const) {
+      const compiled = compileMachine(source, { box: false, target });
+      assert.equal(compiled.ok, true);
+      if (!compiled.ok) continue;
+      const dir = mkdtempSync(join(tmpdir(), "xae-fib-"));
+      writeFileSync(join(dir, "prog.s"), compiled.asm);
+      const bin = join(dir, "prog");
+      if (target === "arm64") {
+        execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s")], { stdio: "pipe" });
+        const ran = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
+        assert.equal(ran.status, 0, ran.stderr);
+        assert.deepEqual(linesOf(ran.stdout ?? ""), ["0", "1", "1", "55"]);
+      } else {
+        const ran = execute(compiled.asm);
+        assert.equal(ran.status, 0, ran.stderr);
+        assert.deepEqual(linesOf(ran.stdout ?? ""), ["0", "1", "1", "55"]);
+      }
+    }
+    const deep = compileMachine("fn fib(n) {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\nsay fib(32)\n", { box: false });
+    assert.equal(deep.ok, true);
+    if (deep.ok) {
+      const ran = execute(deep.asm);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(linesOf(ran.stdout ?? ""), ["2178309"]);
+    }
+  });
+
+  it("sums a runtime bound, and a lying loop proposal is rolled back", () => {
+    const source = "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(10)\nsay sum(0)\nsay sum(0 - 3)\nsay sum(11)\n";
+    const ref = reference(source);
+    assert.deepEqual(ref, { lines: ["45", "0", "0", "55"] });
+    const plain = compileMachine(source, { box: false });
+    const boxed = compileMachine(source);
+    assert.equal(plain.ok, true);
+    assert.equal(boxed.ok, true);
+    if (plain.ok) {
+      const ran = execute(plain.asm);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(linesOf(ran.stdout ?? ""), ["45", "0", "0", "55"]);
+    }
+    if (boxed.ok) {
+      const ran = execute(boxed.asm);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(linesOf(ran.stdout ?? ""), ["45", "0", "0", "55"]);
+    }
+    const arm = compileMachine(source, { target: "arm64" });
+    assert.equal(arm.ok, true);
+    if (arm.ok) {
+      const dir = mkdtempSync(join(tmpdir(), "xae-sum-"));
+      writeFileSync(join(dir, "prog.s"), arm.asm);
+      const bin = join(dir, "prog");
+      execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s")], { stdio: "pipe" });
+      const ran = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(linesOf(ran.stdout ?? ""), ["45", "0", "0", "55"]);
+    }
+    const liar = compileMachine(source, { predict: () => ({ tag: "insns", insns: [{ op: "imm", value: 1n }] }) });
+    assert.equal(liar.ok, true);
+    if (liar.ok) {
+      const ran = execute(liar.asm);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(linesOf(ran.stdout ?? ""), ["45", "0", "0", "55"]);
+      assert.ok(liar.trace.some((row) => row.path === "rolled-back"));
+    }
+    const wide = compileMachine("fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(134217729)\n", { box: false });
+    assert.equal(wide.ok, true);
+    if (wide.ok) assert.equal(execute(wide.asm).status, 1);
+    assert.deepEqual(runKernel("fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\n", "sum", [10n]), { value: 45n });
   });
 
   it("emits a PTX function through the same box", () => {

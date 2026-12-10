@@ -8,10 +8,10 @@ export type Insn =
   | { op: "imm"; value: bigint }
   | { op: "load"; slot: number }
   | { op: "store"; slot: number; proven?: boolean; ref?: boolean; dyn?: boolean }
-  | { op: "add"; slot: number }
+  | { op: "add"; slot: number; bare?: boolean }
   | { op: "sub"; slot: number }
   | { op: "mul"; slot: number }
-  | { op: "addi"; value: bigint }
+  | { op: "addi"; value: bigint; bare?: boolean }
   | { op: "subi"; value: bigint }
   | { op: "muli"; value: bigint }
   | { op: "divi"; value: bigint }
@@ -23,7 +23,7 @@ export type Insn =
   | { op: "cmp"; cc: Cmp; slot: number }
   | { op: "cmpi"; cc: Cmp; value: bigint }
   | { op: "arg"; i: number; raw?: boolean }
-  | { op: "call"; name: string; n: number; foreign?: boolean }
+  | { op: "call"; name: string; n: number; foreign?: boolean; direct?: boolean }
   | { op: "say"; proven?: boolean; ref?: boolean; dyn?: boolean }
   | { op: "ret"; proven?: boolean; ref?: boolean; dyn?: boolean }
   | { op: "lit"; id: number }
@@ -35,7 +35,8 @@ export type Insn =
   | { op: "jf"; cc: Cmp; slot: number; name: string }
   | { op: "jfi"; cc: Cmp; value: bigint; name: string }
   | { op: "inrange"; slot: number }
-  | { op: "trap" };
+  | { op: "trap" }
+  | { op: "stepsum"; acc: number; ind: number; bound: number; head: string };
 
 export type Proposal =
   | { tag: "insns"; insns: Insn[] }
@@ -118,7 +119,7 @@ function simulate(insns: Insn[]): Sim | null {
   const effects: string[] = [];
   let calls = 0;
   for (const insn of insns) {
-    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym" || insn.op === "trap") return null;
+    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym" || insn.op === "trap" || insn.op === "stepsum") return null;
     if (insn.op === "inrange") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;
       effects.push(`inrange ${insn.slot}`);
@@ -236,6 +237,13 @@ function hashInsns(insns: Insn[]): number {
     if ("foreign" in insn && insn.foreign) hash = mix(hash, 7);
     if ("raw" in insn && insn.raw) hash = mix(hash, 11);
     if ("ref" in insn && insn.ref) hash = mix(hash, 13);
+    if ("acc" in insn) hash = mix(hash, insn.acc + 1);
+    if ("ind" in insn) hash = mix(hash, insn.ind + 1);
+    if ("bound" in insn) hash = mix(hash, insn.bound + 1);
+    if ("head" in insn) hash = mixStr(hash, insn.head);
+    if ("bare" in insn && insn.bare) hash = mix(hash, 17);
+    if ("direct" in insn && insn.direct) hash = mix(hash, 23);
+    if ("proven" in insn && insn.proven) hash = mix(hash, 19);
   }
   return hash >>> 0;
 }

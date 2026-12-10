@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fingerprint, verifyInsns, type Insn, type Proposal } from "./box.ts";
-import { checkArm, checkResult, provenConstant, survey } from "./machine.ts";
+import { checkArm, checkResult, proveSum, provenConstant, survey } from "./machine.ts";
 
 type Row = { tag: "insns"; insns: Insn[] } | { tag: "result"; value: string } | { tag: "arm"; take: 0 | 1 };
 
@@ -116,6 +116,8 @@ function pack(proposal: Proposal): Row {
 }
 
 const rows = new Map<string, Row>();
+let loopTried = 0;
+let loopKept = 0;
 
 function keep(kind: string, key: string, proposal: Proposal) {
   const prev = rows.get(`${kind}:${key}`);
@@ -166,6 +168,54 @@ for (const source of sources) {
     }
     if (best && best.length < insns.length) keep("expr", key, { tag: "insns", insns: best });
   }
+  for (const loop of seen.loops) {
+    const key = fingerprint(loop);
+    const step = loop.find((insn) => insn.op === "stepsum");
+    const gate = loop.find((insn) => insn.op === "jfi");
+    const leave = loop.find((insn) => insn.op === "jmp");
+    const load = loop[0];
+    if (!step || step.op !== "stepsum" || !gate || gate.op !== "jfi" || !leave || leave.op !== "jmp" || load?.op !== "load") continue;
+    const zero = `${step.head}_z`;
+    const candidates: Insn[][] = [];
+    for (const div of [1n, 2n, 3n, 4n]) {
+      for (const bump of ["subi", "addi"] as const) {
+        candidates.push([
+          load,
+          gate,
+          { op: "load", slot: load.slot },
+          { op: "jfi", cc: "gt", value: 0n, name: zero },
+          { op: bump, value: 1n },
+          { op: "store", slot: step.ind },
+          { op: "load", slot: load.slot },
+          { op: "mul", slot: step.ind },
+          { op: "divi", value: div },
+          { op: "store", slot: step.acc, proven: true },
+          { op: "jmp", name: leave.name },
+          { op: "label", name: zero },
+          { op: "imm", value: 0n },
+          { op: "store", slot: step.acc, proven: true },
+          { op: "jmp", name: leave.name },
+        ]);
+      }
+    }
+    candidates.push([
+      load,
+      gate,
+      { op: "subi", value: 1n },
+      { op: "store", slot: step.ind },
+      { op: "load", slot: load.slot },
+      { op: "mul", slot: step.ind },
+      { op: "divi", value: 2n },
+      { op: "store", slot: step.acc, proven: true },
+      { op: "jmp", name: leave.name },
+    ]);
+    for (const candidate of candidates) {
+      loopTried++;
+      if (!proveSum(loop, candidate)) continue;
+      loopKept++;
+      keep("expr", key, { tag: "insns", insns: candidate });
+    }
+  }
   for (const cond of seen.arms) {
     for (const take of [0, 1] as const) {
       if (!checkArm(cond, seen.fns, take)) continue;
@@ -203,3 +253,4 @@ for (const source of sources) {
 const file = join(dirname(fileURLToPath(import.meta.url)), "abra.seal.json");
 writeFileSync(file, JSON.stringify({ r: [...rows.entries()] }));
 console.log(`sealed ${rows.size} rows -> ${file}`);
+console.log(`loop proposals tried ${loopTried}, kept ${loopKept}`);
