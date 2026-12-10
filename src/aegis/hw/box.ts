@@ -29,7 +29,10 @@ export type Insn =
   | { op: "shield" }
   | { op: "label"; name: string }
   | { op: "jmp"; name: string }
-  | { op: "jz"; name: string };
+  | { op: "jz"; name: string }
+  | { op: "jf"; cc: Cmp; slot: number; name: string }
+  | { op: "jfi"; cc: Cmp; value: bigint; name: string }
+  | { op: "inrange"; slot: number };
 
 export type Proposal =
   | { tag: "insns"; insns: Insn[] }
@@ -112,7 +115,12 @@ function simulate(insns: Insn[]): Sim | null {
   const effects: string[] = [];
   let calls = 0;
   for (const insn of insns) {
-    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz") return null;
+    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi") return null;
+    if (insn.op === "inrange") {
+      if (insn.slot < 0 || insn.slot >= SLOTS) return null;
+      effects.push(`inrange ${insn.slot}`);
+      continue;
+    }
     if (insn.op === "imm") rax = sym(insn.value);
     else if (insn.op === "load") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;

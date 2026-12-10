@@ -1,7 +1,7 @@
 import type { Insn } from "./box.ts";
 
 type FnEmit = { name: string; params: number; locals: number; scratch: number; insns: Insn[] };
-type Image = { fns: FnEmit[]; main: FnEmit };
+type Image = { fns: FnEmit[]; main: FnEmit; host: boolean };
 
 const AARG = ["x0", "x1", "x2", "x3", "x4", "x5"];
 const CC: Record<string, string> = { lt: "lt", le: "le", gt: "gt", ge: "ge", eq: "eq", ne: "ne" };
@@ -80,6 +80,11 @@ function aprint(fn: FnEmit): string {
     else if (insn.op === "label") lines.push(`${insn.name}:`);
     else if (insn.op === "jmp") lines.push(`b ${insn.name}`);
     else if (insn.op === "jz") lines.push(`cbz x0, ${insn.name}`);
+    else if (insn.op === "jf" || insn.op === "jfi") {
+      const cond = insn.cc === "lt" ? "ge" : insn.cc === "le" ? "gt" : insn.cc === "gt" ? "le" : insn.cc === "ge" ? "lt" : insn.cc === "eq" ? "ne" : "eq";
+      if (insn.op === "jf") lines.push(`ldr x11, ${amem(insn.slot)}`, "cmp x0, x11", `b.${cond} ${insn.name}`);
+      else lines.push(`ldr x11, =${insn.value}`, "cmp x0, x11", `b.${cond} ${insn.name}`);
+    } else if (insn.op === "inrange") lines.push(`ldr x0, ${amem(insn.slot)}`, ...ashield(), `str x0, ${amem(insn.slot)}`);
   }
   return lines.map((line) => (line.endsWith(":") || line.startsWith(".") ? line : `  ${line}`)).join("\n");
 }
@@ -95,7 +100,7 @@ export function assembleArm64(image: Image): string {
     "  .quad -9007199254740991",
     ".text",
     ...image.fns.map(aprint),
-    aprint(image.main),
+    ...(image.host ? [aprint(image.main)] : []),
     ".globl xae_overflow",
     "xae_overflow:",
     "  mov w0, #1",
@@ -139,10 +144,13 @@ function pprint(fn: FnEmit): string {
     else if (insn.op === "addi") lines.push(`  add.s64 %a, %a, ${insn.value};`);
     else if (insn.op === "subi") lines.push(`  sub.s64 %a, %a, ${insn.value};`);
     else if (insn.op === "muli") lines.push(`  mul.lo.s64 %a, %a, ${insn.value};`);
-    else if (insn.op === "div") lines.push(`  div.s64 %a, %a, ${slot(insn.slot)};`);
-    else if (insn.op === "rem") lines.push(`  rem.s64 %a, %a, ${slot(insn.slot)};`);
-    else if (insn.op === "divi") lines.push(`  div.s64 %a, %a, ${insn.value};`);
-    else if (insn.op === "remi") lines.push(`  rem.s64 %a, %a, ${insn.value};`);
+    else if (insn.op === "div" || insn.op === "rem") {
+      lines.push(`  setp.eq.s64 %p0, ${slot(insn.slot)}, 0;`, "  @%p0 trap;");
+      lines.push(insn.op === "div" ? `  div.s64 %a, %a, ${slot(insn.slot)};` : `  rem.s64 %a, %a, ${slot(insn.slot)};`);
+    } else if (insn.op === "divi" || insn.op === "remi") {
+      if (insn.value === 0n) lines.push("  trap;");
+      else lines.push(insn.op === "divi" ? `  div.s64 %a, %a, ${insn.value};` : `  rem.s64 %a, %a, ${insn.value};`);
+    }
     else if (insn.op === "neg") lines.push("  neg.s64 %a, %a;");
     else if (insn.op === "cmp") lines.push(`  setp.${insn.cc === "lt" ? "lt" : insn.cc === "le" ? "le" : insn.cc === "gt" ? "gt" : insn.cc === "ge" ? "ge" : insn.cc === "eq" ? "eq" : "ne"}.s64 %p0, %a, ${slot(insn.slot)};`, "  selp.b64 %a, 1, 0, %p0;");
     else if (insn.op === "cmpi") lines.push(`  setp.${insn.cc === "eq" ? "eq" : insn.cc === "ne" ? "ne" : insn.cc === "lt" ? "lt" : insn.cc === "le" ? "le" : insn.cc === "gt" ? "gt" : "ge"}.s64 %p0, %a, ${insn.value};`, "  selp.b64 %a, 1, 0, %p0;");
@@ -157,11 +165,18 @@ function pprint(fn: FnEmit): string {
     else if (insn.op === "label") lines.push(`${insn.name}:`);
     else if (insn.op === "jmp") lines.push(`  bra ${insn.name};`);
     else if (insn.op === "jz") lines.push("  setp.eq.s64 %p0, %a, 0;", `  @%p0 bra ${insn.name};`);
+    else if (insn.op === "jf" || insn.op === "jfi") {
+      const cond = insn.cc === "lt" ? "ge" : insn.cc === "le" ? "gt" : insn.cc === "gt" ? "le" : insn.cc === "ge" ? "lt" : insn.cc === "eq" ? "ne" : "eq";
+      const right = insn.op === "jf" ? slot(insn.slot) : `${insn.value}`;
+      lines.push(`  setp.${cond}.s64 %p0, %a, ${right};`, `  @%p0 bra ${insn.name};`);
+    } else if (insn.op === "inrange") {
+      lines.push(`  mov.b64 %a, ${slot(insn.slot)};`, ...pshield("%a").map((l) => `  ${l}`), `  mov.b64 ${slot(insn.slot)}, %a;`);
+    }
   }
   lines.push("}");
   return lines.join("\n");
 }
 
 export function assemblePtx(image: Image): string {
-  return [".version 8.5", ".target sm_75", ".address_size 64", ...image.fns.map(pprint), pprint(image.main), ""].join("\n");
+  return [".version 8.5", ".target sm_75", ".address_size 64", ...image.fns.map(pprint), ...(image.host ? [pprint(image.main)] : []), ""].join("\n");
 }

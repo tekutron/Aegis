@@ -39,6 +39,8 @@ describe("x86-64 box", () => {
     "say 20 / 3\nsay 20 % 3\nsay (0 - 7) / 2\n",
     "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(10)\n",
     "fn inc(n) {\n  return n + 1\n}\nfn go(n) {\n  let s = n\n  return inc(s)\n}\nsay go(41)\n",
+    "fn s(n) {\n  let t = 0\n  for i in range(n) {\n    t = t + i\n  }\n  return t\n}\nsay s(10)\n",
+    "fn boom() {\n  return 1 / 0\n}\nsay 0 and boom()\nsay 2 or boom()\nsay not 0\nsay true\nsay 3 and 8\n",
   ];
 
   it("matches the reference interpreter, and the box only shortens", () => {
@@ -88,7 +90,7 @@ describe("x86-64 box", () => {
   it("refuses programs outside the integer subset", () => {
     const refused = compileMachine("say \"no\"\n");
     assert.equal(refused.ok, false);
-    const range = compileMachine("for i in range(3) { say i }\n");
+    const range = compileMachine("for i in items { say i }\n");
     assert.equal(range.ok, false);
   });
 
@@ -116,7 +118,7 @@ describe("x86-64 box", () => {
   });
 
   it("runs the integer subset on AArch64, including the shield", () => {
-    const source = "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(10)\nsay 20 / 3\nsay (0 - 7) / 2\n";
+    const source = "fn s(n) {\n  let t = 0\n  for i in range(n) {\n    t = t + i\n  }\n  return t\n}\nsay s(10)\nsay 20 / 3\nsay (0 - 7) / 2\nsay 0 and 5\nsay not 0\n";
     const compiled = compileMachine(source, { target: "arm64", box: false });
     assert.equal(compiled.ok, true);
     if (!compiled.ok) return;
@@ -126,7 +128,7 @@ describe("x86-64 box", () => {
     execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s")], { stdio: "pipe" });
     const ran = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
     assert.equal(ran.status, 0, ran.stderr);
-    assert.deepEqual(linesOf(ran.stdout ?? ""), ["45", "6", "-3"]);
+    assert.deepEqual(linesOf(ran.stdout ?? ""), ["45", "6", "-3", "0", "1"]);
     const wide = compileMachine("fn f(n) {\n  return n + n\n}\nsay f(4503599627370496)\n", { target: "arm64", box: false });
     assert.equal(wide.ok, true);
     if (!wide.ok) return;
@@ -173,9 +175,8 @@ describe("x86-64 box", () => {
     assert.equal(add.ok, true);
     if (typeof header !== "string" || !add.ok) return;
     const host = mkdtempSync(join(tmpdir(), "xae-host-"));
-    const mainAt = add.asm.indexOf("\nmain:");
-    const overflow = add.asm.indexOf(".globl xae_overflow");
-    writeFileSync(join(host, "add.s"), add.asm.slice(0, mainAt) + "\n" + add.asm.slice(overflow));
+    assert.equal(add.asm.includes("\nmain:"), false);
+    writeFileSync(join(host, "add.s"), add.asm);
     writeFileSync(join(host, "xae.h"), header);
     writeFileSync(join(host, "main.c"), '#include "xae.h"\n#include <stdio.h>\nint main(void) { printf("%ld\\n", (long)xae_add(20, 22)); return 0; }\n');
     const hostBin = join(host, "prog");
@@ -196,6 +197,8 @@ describe("x86-64 box", () => {
     assert.deepEqual(sum, { value: 45n });
     const divided = runKernel("fn q(n) {\n  return n / 0\n}\n", "q", [1n]);
     assert.deepEqual(divided, { error: "division by zero" });
+    const counted = runKernel("fn s(n) {\n  let t = 0\n  for i in range(n) {\n    t = t + i\n  }\n  return t\n}\n", "s", [10n]);
+    assert.deepEqual(counted, { value: 45n });
   });
 
   it("rejects an instruction proposal that drops a live store", () => {

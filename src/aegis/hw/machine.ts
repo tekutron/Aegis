@@ -15,6 +15,9 @@ type HwExpr =
   | { k: "num"; v: bigint }
   | { k: "name"; name: string }
   | { k: "neg"; x: HwExpr }
+  | { k: "not"; x: HwExpr }
+  | { k: "and"; l: HwExpr; r: HwExpr }
+  | { k: "or"; l: HwExpr; r: HwExpr }
   | { k: "bin"; op: "+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" | "==" | "!="; l: HwExpr; r: HwExpr }
   | { k: "call"; name: string; args: HwExpr[] };
 
@@ -25,7 +28,8 @@ type HwStmt =
   | { k: "ret"; x: HwExpr }
   | { k: "expr"; x: HwExpr }
   | { k: "if"; c: HwExpr; t: HwStmt[]; e: HwStmt[] }
-  | { k: "while"; c: HwExpr; body: HwStmt[] };
+  | { k: "while"; c: HwExpr; body: HwStmt[] }
+  | { k: "for"; name: string; start: HwExpr; end: HwExpr; step: bigint; body: HwStmt[] };
 
 type HwFn = { name: string; params: string[]; body: HwStmt[]; extern?: boolean };
 type HwProg = { fns: HwFn[]; main: HwStmt[] };
@@ -49,9 +53,12 @@ function exprOf(expr: Expr): HwExpr {
     if (!Number.isSafeInteger(expr.value)) fail("only safe integer literals are in this subset");
     return { k: "num", v: BigInt(expr.value) };
   }
+  if (expr.type === "bool") return { k: "num", v: expr.value ? 1n : 0n };
   if (expr.type === "ident") return { k: "name", name: expr.name };
   if (expr.type === "unary" && expr.op === "-") return { k: "neg", x: exprOf(expr.expr) };
+  if (expr.type === "unary" && expr.op === "not") return { k: "not", x: exprOf(expr.expr) };
   if (expr.type === "binary") {
+    if (expr.op === "and" || expr.op === "or") return { k: expr.op, l: exprOf(expr.left), r: exprOf(expr.right) };
     if (!["+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!="].includes(expr.op)) fail(`operator ${expr.op} is outside this hardware subset`);
     const op = expr.op as "+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" | "==" | "!=";
     return { k: "bin", op, l: exprOf(expr.left), r: exprOf(expr.right) };
@@ -72,10 +79,29 @@ function stmtsOf(stmts: Stmt[]): HwStmt[] {
     } else if (stmt.type === "expr") out.push({ k: "expr", x: exprOf(stmt.expr) });
     else if (stmt.type === "if") out.push({ k: "if", c: exprOf(stmt.cond), t: stmtsOf(stmt.then), e: stmt.else ? stmtsOf(stmt.else) : [] });
     else if (stmt.type === "while") out.push({ k: "while", c: exprOf(stmt.cond), body: stmtsOf(stmt.body) });
+    else if (stmt.type === "for") out.push(forRange(stmt));
     else if (stmt.type === "block") out.push(...stmtsOf(stmt.body));
     else fail(`${stmt.type} is outside the x86-64 subset`);
   }
   return out;
+}
+
+function forRange(stmt: Extract<Stmt, { type: "for" }>): HwStmt {
+  const call = stmt.expr;
+  if (call.type !== "call" || call.callee.type !== "ident" || call.callee.name !== "range") fail("for expects range()");
+  const args = call.args;
+  if (args.length < 1 || args.length > 3) fail("range() takes 1, 2, or 3 integers");
+  const start = args.length === 1 ? { k: "num" as const, v: 0n } : exprOf(args[0]);
+  const end = exprOf(args[args.length === 1 ? 0 : 1]);
+  let step = 1n;
+    if (args.length === 3) {
+    const raw = exprOf(args[2]);
+    const folded = raw.k === "num" ? raw.v : raw.k === "neg" && raw.x.k === "num" ? -raw.x.v : null;
+    if (folded === null) fail("range() step must be a constant integer");
+    if (folded === 0n) fail("range() step cannot be 0");
+    step = folded;
+  }
+  return { k: "for", name: stmt.name, start, end, step, body: stmtsOf(stmt.body) };
 }
 
 function lowerProgram(source: string): HwProg {
@@ -121,6 +147,12 @@ function evalExpr(expr: HwExpr, env: Env, fns: Map<string, HwFn>, fuel: { n: num
     return env.get(expr.name) as bigint;
   }
   if (expr.k === "neg") return fit(-evalExpr(expr.x, env, fns, fuel));
+  if (expr.k === "not") return evalExpr(expr.x, env, fns, fuel) === 0n ? 1n : 0n;
+  if (expr.k === "and" || expr.k === "or") {
+    const left = evalExpr(expr.l, env, fns, fuel);
+    if (expr.k === "and") return left === 0n ? left : evalExpr(expr.r, env, fns, fuel);
+    return left !== 0n ? left : evalExpr(expr.r, env, fns, fuel);
+  }
   if (expr.k === "call") {
     const fn = fns.get(expr.name);
     if (!fn || fn.params.length !== expr.args.length) throw new Error(`bad call ${expr.name}`);
@@ -179,6 +211,18 @@ function evalBody(stmts: HwStmt[], env: Env, fns: Map<string, HwFn>, fuel: { n: 
           scopes.pop();
           if (jumped !== undefined) return jumped;
         }
+      } else if (stmt.k === "for") {
+        let i = evalExpr(stmt.start, envOf(), fns, fuel);
+        const end = evalExpr(stmt.end, envOf(), fns, fuel);
+        for (;;) {
+          if (fuel.n-- <= 0) throw new Error("fuel");
+          if (stmt.step > 0n ? i >= end : i <= end) break;
+          scopes.push(new Map([[stmt.name, i]]));
+          const jumped = walk(stmt.body);
+          scopes.pop();
+          if (jumped !== undefined) return jumped;
+          i = fit(i + stmt.step);
+        }
       }
     }
     return undefined;
@@ -206,7 +250,8 @@ export function reference(source: string, fuel = 100000): { lines: string[] } | 
 function closed(expr: HwExpr, bound: Set<string>): boolean {
   if (expr.k === "num") return true;
   if (expr.k === "name") return bound.has(expr.name);
-  if (expr.k === "neg") return closed(expr.x, bound);
+  if (expr.k === "neg" || expr.k === "not") return closed(expr.x, bound);
+  if (expr.k === "and" || expr.k === "or") return closed(expr.l, bound) && closed(expr.r, bound);
   if (expr.k === "call") return expr.args.every((arg) => closed(arg, bound));
   return closed(expr.l, bound) && closed(expr.r, bound);
 }
@@ -224,6 +269,8 @@ type Ctx = {
   fns: Map<string, HwFn>;
   bag?: SurveyBag;
   predict: Oracle;
+  labels: { n: number };
+  prove: string | null;
 };
 
 function lookupSlot(ctx: Ctx, name: string): number {
@@ -274,6 +321,14 @@ function lowerExpr(expr: HwExpr, ctx: Ctx): Insn[] {
   if (expr.k === "num") return [{ op: "imm", value: expr.v }];
   if (expr.k === "name") return [{ op: "load", slot: lookupSlot(ctx, expr.name) }];
   if (expr.k === "neg") return [...lowerExpr(expr.x, ctx), { op: "neg" }];
+  if (expr.k === "not") return [...lowerExpr(expr.x, ctx), { op: "cmpi", cc: "eq", value: 0n }];
+  if (expr.k === "and" || expr.k === "or") {
+    const end = `.Lxae_${ctx.labels.n++}`;
+    const left = lowerExpr(expr.l, ctx);
+    if (expr.k === "and") return [...left, { op: "jz", name: end }, ...lowerExpr(expr.r, ctx), { op: "label", name: end }];
+    const right = `.Lxae_${ctx.labels.n++}`;
+    return [...left, { op: "jz", name: right }, { op: "jmp", name: end }, { op: "label", name: right }, ...lowerExpr(expr.r, ctx), { op: "label", name: end }];
+  }
   if (expr.k === "call") {
     const fn = ctx.fns.get(expr.name);
     if (!fn || fn.params.length !== expr.args.length) fail(`bad call ${expr.name}`);
@@ -326,13 +381,23 @@ function provenTail(tail: Insn[]): Insn[] {
   return tail.map((insn) => (insn.op === "store" || insn.op === "say" || insn.op === "ret" ? { ...insn, proven: true } : insn));
 }
 
+function booleanResult(expr: HwExpr): boolean {
+  if (expr.k === "not") return true;
+  return expr.k === "bin" && (expr.op === "<" || expr.op === "<=" || expr.op === ">" || expr.op === ">=" || expr.op === "==" || expr.op === "!=");
+}
+
 function placed(expr: HwExpr, ctx: Ctx, tail: Insn[]): Insn[] {
+  const out = expr.k === "num" || booleanResult(expr) ? provenTail(tail) : tail;
+  if (expr.k === "num") {
+    if (ctx.bag) ctx.bag.results.push(expr);
+    return [{ op: "imm", value: expr.v }, ...out];
+  }
   const fast = tryResult(expr, ctx);
-  if (fast) return [...fast, ...provenTail(tail)];
+  if (fast) return [...fast, ...provenTail(out)];
   ctx.scratch = 0;
   const raw = lowerExpr(expr, ctx);
   ctx.bag?.exprs.push(raw);
-  return [...boxExpr(raw, ctx), ...tail];
+  return [...boxExpr(raw, ctx), ...out];
 }
 
 function tryResult(expr: HwExpr, ctx: Ctx): Insn[] | null {
@@ -364,12 +429,59 @@ function tryResult(expr: HwExpr, ctx: Ctx): Insn[] | null {
   return sealed.value;
 }
 
+const CMP: Record<string, "lt" | "le" | "gt" | "ge" | "eq" | "ne"> = { "<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne" };
+
+function emitBranch(cond: HwExpr, ctx: Ctx, failTo: string, out: Insn[]) {
+  if (cond.k === "bin" && cond.op in CMP && (cond.r.k === "name" || cond.r.k === "num")) {
+    out.push(...emitExpr(cond.l, ctx));
+    if (cond.r.k === "name") out.push({ op: "jf", cc: CMP[cond.op], slot: lookupSlot(ctx, cond.r.name), name: failTo });
+    else out.push({ op: "jfi", cc: CMP[cond.op], value: cond.r.v, name: failTo });
+    return;
+  }
+  out.push(...emitExpr(cond, ctx), { op: "jz", name: failTo });
+}
+
+function plusOne(expr: HwExpr, name: string): boolean {
+  return expr.k === "bin" && expr.op === "+" && expr.l.k === "name" && expr.l.name === name && expr.r.k === "num" && expr.r.v === 1n;
+}
+
+function induction(cond: HwExpr, body: HwStmt[], prior: HwStmt[]): string | null {
+  if (cond.k !== "bin" || cond.op !== "<" || cond.l.k !== "name") return null;
+  if (cond.r.k !== "name" && cond.r.k !== "num") return null;
+  const name = cond.l.name;
+  let born = false;
+  for (let i = prior.length - 1; i >= 0; i--) {
+    const stmt = prior[i];
+    if ((stmt.k === "let" || stmt.k === "set") && stmt.name === name) {
+      born = stmt.x.k === "num";
+      break;
+    }
+  }
+  if (!born) return null;
+  let incs = 0;
+  const walk = (list: HwStmt[]): boolean => {
+    for (const stmt of list) {
+      if ((stmt.k === "let" || stmt.k === "set") && (stmt.name === name || (cond.r.k === "name" && stmt.name === cond.r.name))) {
+        if (stmt.k === "set" && stmt.name === name && plusOne(stmt.x, name)) incs += 1;
+        else return false;
+      }
+      if (stmt.k === "if" && (!walk(stmt.t) || !walk(stmt.e))) return false;
+      if (stmt.k === "while" && !walk(stmt.body)) return false;
+      if (stmt.k === "for" && (stmt.name === name || (cond.r.k === "name" && stmt.name === cond.r.name) || !walk(stmt.body))) return false;
+    }
+    return true;
+  };
+  return walk(body) && incs === 1 ? name : null;
+}
+
 function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Insn[]) {
   ctx.slots.push(new Map());
-  for (const stmt of stmts) {
+  for (let index = 0; index < stmts.length; index++) {
+    const stmt = stmts[index];
     if (stmt.k === "let" || stmt.k === "set") {
       const slot = stmt.k === "let" ? bind(ctx, stmt.name) : lookupSlot(ctx, stmt.name);
-      out.push(...placed(stmt.x, ctx, [{ op: "store", slot }]));
+      const prove = ctx.prove === stmt.name && stmt.k === "set" && plusOne(stmt.x, stmt.name);
+      out.push(...placed(stmt.x, ctx, [{ op: "store", slot, ...(prove ? { proven: true } : {}) }]));
     } else if (stmt.k === "say") out.push(...placed(stmt.x, ctx, [{ op: "say" }]));
     else if (stmt.k === "ret") out.push(...placed(stmt.x, ctx, [{ op: "ret" }]));
     else if (stmt.k === "expr") out.push(...emitExpr(stmt.x, ctx));
@@ -399,7 +511,7 @@ function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Ins
       if (armed.value === 1) emitStmtList(stmt.t, ctx, labels, out);
       else if (armed.value === 0) emitStmtList(stmt.e, ctx, labels, out);
       else {
-        out.push(...emitExpr(stmt.c, ctx), { op: "jz", name: stmt.e.length ? elseL : endL });
+        emitBranch(stmt.c, ctx, stmt.e.length ? elseL : endL, out);
         emitStmtList(stmt.t, ctx, labels, out);
         if (stmt.e.length) {
           out.push({ op: "jmp", name: endL }, { op: "label", name: elseL });
@@ -410,12 +522,47 @@ function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Ins
     } else if (stmt.k === "while") {
       const head = `.Lxae_${labels.n++}`;
       const end = `.Lxae_${labels.n++}`;
-      out.push({ op: "label", name: head }, ...emitExpr(stmt.c, ctx), { op: "jz", name: end });
+      const prove = induction(stmt.c, stmt.body, stmts.slice(0, index));
+      if (prove && stmt.c.k === "bin" && stmt.c.r.k === "name") out.push({ op: "inrange", slot: lookupSlot(ctx, stmt.c.r.name) });
+      out.push({ op: "label", name: head });
+      emitBranch(stmt.c, ctx, end, out);
+      const saved = ctx.prove;
+      ctx.prove = prove;
       emitStmtList(stmt.body, ctx, labels, out);
+      ctx.prove = saved;
       out.push({ op: "jmp", name: head }, { op: "label", name: end });
+    } else if (stmt.k === "for") {
+      ctx.slots.push(new Map());
+      const slot = bind(ctx, stmt.name);
+      const endIsNum = stmt.end.k === "num";
+      const endSlot = endIsNum ? -1 : bind(ctx, `end#${slot}`);
+      if (!endIsNum) out.push(...placed(stmt.end, ctx, [{ op: "store", slot: endSlot }]));
+      out.push(...placed(stmt.start, ctx, [{ op: "store", slot }]));
+      const head = `.Lxae_${labels.n++}`;
+      const end = `.Lxae_${labels.n++}`;
+      const up = stmt.step > 0n;
+      out.push({ op: "label", name: head }, { op: "load", slot });
+      if (endIsNum) out.push({ op: "jfi", cc: up ? "lt" : "gt", value: (stmt.end as { k: "num"; v: bigint }).v, name: end });
+      else out.push({ op: "jf", cc: up ? "lt" : "gt", slot: endSlot, name: end });
+      emitStmtList(stmt.body, ctx, labels, out);
+      const step: HwExpr = { k: "bin", op: "+", l: { k: "name", name: stmt.name }, r: { k: "num", v: stmt.step } };
+      const tight = stmt.start.k === "num" && (stmt.step === 1n || stmt.step === -1n) && !writesName(stmt.body, stmt.name);
+      out.push(...placed(step, ctx, [{ op: "store", slot, ...(tight ? { proven: true } : {}) }]));
+      out.push({ op: "jmp", name: head }, { op: "label", name: end });
+      ctx.slots.pop();
     }
   }
   ctx.slots.pop();
+}
+
+function writesName(list: HwStmt[], name: string): boolean {
+  for (const stmt of list) {
+    if ((stmt.k === "let" || stmt.k === "set") && stmt.name === name) return true;
+    if (stmt.k === "if" && (writesName(stmt.t, name) || writesName(stmt.e, name))) return true;
+    if (stmt.k === "while" && writesName(stmt.body, name)) return true;
+    if (stmt.k === "for" && (stmt.name === name || writesName(stmt.body, name))) return true;
+  }
+  return false;
 }
 
 function bind(ctx: Ctx, name: string): number {
@@ -435,6 +582,13 @@ function countLocals(stmts: HwStmt[], ctx: Ctx): void {
       countLocals(stmt.t, ctx);
       countLocals(stmt.e, ctx);
     } else if (stmt.k === "while") countLocals(stmt.body, ctx);
+    else if (stmt.k === "for") {
+      ctx.slots.push(new Map());
+      bind(ctx, stmt.name);
+      if (stmt.end.k !== "num") bind(ctx, `end#${ctx.cursor}`);
+      countLocals(stmt.body, ctx);
+      ctx.slots.pop();
+    }
   }
   ctx.slots.pop();
 }
@@ -446,12 +600,12 @@ function frame(locals: number, scratch: number): number {
 
 type FnEmit = { name: string; params: number; locals: number; scratch: number; insns: Insn[] };
 
-function select(prog: HwProg, box: boolean, bag?: SurveyBag, oracle: Oracle = abraPredict): { fns: FnEmit[]; main: FnEmit; trace: Trace[] } {
+function select(prog: HwProg, box: boolean, bag?: SurveyBag, oracle: Oracle = abraPredict): { fns: FnEmit[]; main: FnEmit; trace: Trace[]; host: boolean } {
   const fns = new Map(prog.fns.map((fn) => [fn.name, fn]));
   const trace: Trace[] = [];
   const labels = { n: 0 };
   const one = (name: string, params: string[], body: HwStmt[]): FnEmit => {
-    const ctx: Ctx = { slots: [], cursor: 0, nLocals: 0, scratch: 0, scratchHigh: 0, trace, box, fns, bag, predict: oracle };
+    const ctx: Ctx = { slots: [], cursor: 0, nLocals: 0, scratch: 0, scratchHigh: 0, trace, box, fns, bag, predict: oracle, labels, prove: null };
     ctx.slots = [new Map()];
     for (const param of params) bind(ctx, param);
     countLocals(body, ctx);
@@ -464,13 +618,14 @@ function select(prog: HwProg, box: boolean, bag?: SurveyBag, oracle: Oracle = ab
     ctx.scratchHigh = 0;
     const insns: Insn[] = [];
     emitStmtList(body, ctx, labels, insns);
-    if (insns.length === 0 || insns[insns.length - 1].op !== "ret") insns.push({ op: "imm", value: 0n }, { op: "ret" });
+    if (insns.length === 0 || insns[insns.length - 1].op !== "ret") insns.push({ op: "imm", value: 0n }, { op: "ret", proven: true });
     return { name, params: params.length, locals, scratch: ctx.scratchHigh, insns };
   };
   return {
     fns: prog.fns.filter((fn) => !fn.extern).map((fn) => one(fn.name, fn.params, fn.body)),
     main: one("main", [], prog.main),
     trace,
+    host: prog.main.length > 0,
   };
 }
 
@@ -495,7 +650,8 @@ const SETCC: Record<string, string> = { lt: "setl", le: "setle", gt: "setg", ge:
 function printInsns(insns: Insn[], params: number, mem: (slot: number) => string, reg: (slot: number) => string | null, temp: (i: number) => string, leaf: boolean, hoist: boolean): string[] {
   const lines: string[] = [];
   const shield = hoist ? SHIELD_REG : SHIELD_MEM;
-  const source = (slot: number) => reg(slot) ?? mem(slot);
+  const spilled = new Set<number>();
+  const source = (slot: number) => (spilled.has(slot) ? mem(slot) : reg(slot) ?? mem(slot));
   if (hoist) lines.push("movabsq $9007199254740991, %r10", "movabsq $-9007199254740991, %r11");
   for (let i = 0; i < params; i++) {
     const dest = reg(i);
@@ -547,18 +703,42 @@ function printInsns(insns: Insn[], params: number, mem: (slot: number) => string
     else if (insn.op === "label") lines.push(`${insn.name}:`);
     else if (insn.op === "jmp") lines.push(`jmp ${insn.name}`);
     else if (insn.op === "jz") lines.push("testq %rax, %rax", `jz ${insn.name}`);
+    else if (insn.op === "jf" || insn.op === "jfi") {
+      const jump = insn.cc === "lt" ? "jge" : insn.cc === "le" ? "jg" : insn.cc === "gt" ? "jle" : insn.cc === "ge" ? "jl" : insn.cc === "eq" ? "jne" : "je";
+      if (insn.op === "jf") lines.push(`cmpq ${source(insn.slot)}, %rax`, `${jump} ${insn.name}`);
+      else if (imm32(insn.value)) lines.push(`cmpq $${insn.value}, %rax`, `${jump} ${insn.name}`);
+      else lines.push(`movabsq $${insn.value}, %r9`, `cmpq %r9, %rax`, `${jump} ${insn.name}`);
+    } else if (insn.op === "inrange") {
+      const home = source(insn.slot);
+      const pin = reg(insn.slot);
+      if (pin && pin !== home) lines.push(`movq ${home}, %rax`, ...shield, `movq %rax, ${pin}`);
+      else if (pin) lines.push(`movq ${pin}, %rax`, ...shield, `movq %rax, ${pin}`);
+      else {
+        lines.push(`movq ${home}, %rax`, ...shield, `movq %rax, ${mem(insn.slot)}`);
+        spilled.add(insn.slot);
+      }
+    }
   }
   return lines;
 }
 
 const PIN = ["%r12", "%r13", "%r14", "%r15"];
 
+function printLeafAddi(fn: FnEmit): string | null {
+  if (fn.name === "main" || fn.params !== 1 || fn.insns.length !== 3) return null;
+  const [load, add, ret] = fn.insns;
+  if (load.op !== "load" || load.slot !== 0 || add.op !== "addi" || !imm32(add.value) || ret.op !== "ret" || ret.proven) return null;
+  return `.globl xae_${fn.name}\nxae_${fn.name}:\n  movq %rdi, %rax\n  addq $${add.value}, %rax\n  jo xae_overflow\n  cmpq .Lxae_hi(%rip), %rax\n  jg xae_overflow\n  cmpq .Lxae_lo(%rip), %rax\n  jl xae_overflow\n  ret`;
+}
+
 function printFn(fn: FnEmit): string {
+  const leafAddi = printLeafAddi(fn);
+  if (leafAddi) return leafAddi;
   const stored = new Set<number>();
   let calls = false;
   let clobber = false;
   for (const insn of fn.insns) {
-    if (insn.op === "store") stored.add(insn.slot);
+    if (insn.op === "store" || insn.op === "inrange") stored.add(insn.slot);
     else if (insn.op === "call" || insn.op === "say") calls = true;
     if (insn.op === "divi" || insn.op === "remi" || ("value" in insn && typeof insn.value === "bigint" && !imm32(insn.value))) clobber = true;
   }
@@ -602,7 +782,7 @@ function printFn(fn: FnEmit): string {
   return [...glob, ...open, ...rendered].join("\n");
 }
 
-export function assemble(selected: { fns: FnEmit[]; main: FnEmit }): string {
+export function assemble(selected: { fns: FnEmit[]; main: FnEmit; host: boolean }): string {
   return [
     ".section .rodata",
     ".Lxae_fmt:",
@@ -613,9 +793,9 @@ export function assemble(selected: { fns: FnEmit[]; main: FnEmit }): string {
     "  .quad -9007199254740991",
     ".section .note.GNU-stack,\"\",@progbits",
     ".text",
-    ".globl main",
+    ...(selected.host ? [".globl main"] : []),
     ...selected.fns.map(printFn),
-    printFn(selected.main),
+    ...(selected.host ? [printFn(selected.main)] : []),
     ".globl xae_overflow",
     "xae_overflow:",
     "  movl $1, %edi",
@@ -629,7 +809,7 @@ export function compileMachine(source: string, opts?: { box?: boolean; predict?:
     const prog = lowerProgram(source);
     const selected = select(prog, opts?.box !== false, undefined, opts?.predict ?? abraPredict);
     const asm = opts?.target === "arm64" ? assembleArm64(selected) : opts?.target === "ptx" ? assemblePtx(selected) : assemble(selected);
-    const insns = [selected.main, ...selected.fns].reduce((n, fn) => n + fn.insns.length, 0);
+    const insns = [...(selected.host ? [selected.main] : []), ...selected.fns].reduce((n, fn) => n + fn.insns.length, 0);
     return { ok: true, asm, trace: selected.trace, insns };
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : "failed" };
@@ -740,7 +920,11 @@ function execFn(fns: FnEmit[], fn: FnEmit, args: bigint[]): bigint {
     else if (insn.op === "jmp") ip = (labels.get(insn.name) ?? ip) + 1;
     else if (insn.op === "jz") {
       if (rax === 0n) ip = (labels.get(insn.name) ?? ip) + 1;
-    } else if (insn.op === "ret") return insn.proven ? rax : fit(rax);
+    } else if (insn.op === "jf" || insn.op === "jfi") {
+      const right = insn.op === "jf" ? slots[insn.slot] : insn.value;
+      if (cmpBit(insn.cc, rax, right) === 0n) ip = (labels.get(insn.name) ?? ip) + 1;
+    } else if (insn.op === "inrange") slots[insn.slot] = fit(slots[insn.slot]);
+    else if (insn.op === "ret") return insn.proven ? rax : fit(rax);
   }
   return rax;
 }
