@@ -7,7 +7,7 @@ export type Cmp = "lt" | "le" | "gt" | "ge" | "eq" | "ne";
 export type Insn =
   | { op: "imm"; value: bigint }
   | { op: "load"; slot: number }
-  | { op: "store"; slot: number }
+  | { op: "store"; slot: number; proven?: boolean }
   | { op: "add"; slot: number }
   | { op: "sub"; slot: number }
   | { op: "mul"; slot: number }
@@ -23,9 +23,10 @@ export type Insn =
   | { op: "cmp"; cc: Cmp; slot: number }
   | { op: "cmpi"; cc: Cmp; value: bigint }
   | { op: "arg"; i: number }
-  | { op: "call"; name: string; n: number }
-  | { op: "say" }
-  | { op: "ret" }
+  | { op: "call"; name: string; n: number; foreign?: boolean }
+  | { op: "say"; proven?: boolean }
+  | { op: "ret"; proven?: boolean }
+  | { op: "shield" }
   | { op: "label"; name: string }
   | { op: "jmp"; name: string }
   | { op: "jz"; name: string };
@@ -40,6 +41,7 @@ export type Verdict = { ok: true } | { ok: false; reason: string };
 export type SealPath = "committed" | "rolled-back" | "deterministic";
 
 const SLOTS = 64;
+const SAFE = 9007199254740991n;
 
 type Sym = { terms: Map<string, bigint>; c: bigint };
 
@@ -115,8 +117,9 @@ function simulate(insns: Insn[]): Sim | null {
     else if (insn.op === "load") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;
       rax = slots[insn.slot];
-    } else if (insn.op === "store") {
+    }     else if (insn.op === "store") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;
+      effects.push(`store ${insn.slot} ${canon(rax)}`);
       slots[insn.slot] = rax;
     } else if (insn.op === "addi") rax = addSym(rax, sym(insn.value));
     else if (insn.op === "subi") rax = addSym(rax, sym(-insn.value));
@@ -143,7 +146,7 @@ function simulate(insns: Insn[]): Sim | null {
       args[insn.i] = slots[insn.slot];
     }
     else if (insn.op === "call") {
-      const bits = [`call ${insn.name}`];
+      const bits = [`call ${insn.foreign ? "c:" : ""}${insn.name}`];
       for (let i = 0; i < insn.n; i++) {
         if (!args[i]) return null;
         bits.push(canon(args[i] as Sym));
@@ -151,6 +154,10 @@ function simulate(insns: Insn[]): Sim | null {
       effects.push(bits.join(" "));
       rax = sym(0n, [[`c${calls}`, 1n]]);
       calls += 1;
+    } else if (insn.op === "shield") {
+      if (rax.terms.size === 0) {
+        if (rax.c < -SAFE || rax.c > SAFE) return null;
+      } else effects.push("shield");
     } else if (insn.op === "say") effects.push(`say ${canon(rax)}`);
     else if (insn.op === "ret") {
       effects.push(`ret ${canon(rax)}`);
@@ -169,9 +176,10 @@ function replacer(_key: string, value: unknown): unknown {
 }
 
 /** Accept a replacement instruction sequence only when it denotes the same
- *  result and the same calls and prints as the reference sequence. A sequence
- *  with branches is accepted only when it is identical to the reference,
- *  because this checker does not prove across jumps. */
+ *  result, the same stores, and the same calls and prints as the reference
+ *  sequence. A call to a C function is not the same effect as a call to an
+ *  Xae function. A sequence with branches is accepted only when it is identical
+ *  to the reference, because this checker does not prove across jumps. */
 export function verifyInsns(reference: Insn[], proposed: Insn[]): Verdict {
   if (reference.length === proposed.length && reference.every((insn, i) => sameInsn(insn, proposed[i]))) return { ok: true };
   const left = simulate(reference);
@@ -182,30 +190,46 @@ export function verifyInsns(reference: Insn[], proposed: Insn[]): Verdict {
   return { ok: true };
 }
 
-function encodeInsns(insns: Insn[]): string {
-  let text = "";
+const FNV_OFFSET = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+
+function mix(hash: number, n: number): number {
+  return Math.imul(hash ^ n, FNV_PRIME);
+}
+
+function mixStr(hash: number, text: string): number {
+  for (let i = 0; i < text.length; i++) hash = mix(hash, text.charCodeAt(i));
+  return hash;
+}
+
+function hashInsns(insns: Insn[]): number {
+  let hash = FNV_OFFSET;
   for (const insn of insns) {
-    text += insn.op;
-    if ("slot" in insn) text += "#" + insn.slot;
-    if ("value" in insn) text += "#" + insn.value.toString();
-    if ("cc" in insn) text += insn.cc;
-    if ("i" in insn) text += "@" + insn.i;
-    if ("n" in insn) text += "n" + insn.n;
-    if ("name" in insn) text += insn.name;
-    text += ";";
+    hash = mixStr(hash, insn.op);
+    hash = mix(hash, 255);
+    if ("slot" in insn) hash = mix(hash, insn.slot + 1);
+    if ("value" in insn) {
+      let value = insn.value;
+      hash = mix(hash, value < 0n ? 1 : 2);
+      if (value < 0n) value = -value;
+      while (value > 0n) {
+        hash = mix(hash, Number(value & 0xffn));
+        value >>= 8n;
+      }
+    }
+    if ("cc" in insn) hash = mixStr(hash, insn.cc);
+    if ("i" in insn) hash = mix(hash, insn.i + 1);
+    if ("n" in insn) hash = mix(hash, insn.n + 1);
+    if ("name" in insn) hash = mixStr(hash, insn.name);
+    if ("foreign" in insn && insn.foreign) hash = mix(hash, 7);
   }
-  return text;
+  return hash >>> 0;
 }
 
 export function fingerprint(data: unknown): string {
-  const text = Array.isArray(data) && (data.length === 0 || (typeof data[0] === "object" && data[0] && "op" in data[0]))
-    ? encodeInsns(data as Insn[])
-    : JSON.stringify(data, replacer);
-  let hash = 0xcbf29ce484222325n;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= BigInt(text.charCodeAt(i));
-    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
-  }
+  const hash = Array.isArray(data) && (data.length === 0 || (typeof data[0] === "object" && data[0] && "op" in data[0]))
+    ? hashInsns(data as Insn[])
+    : mixStr(FNV_OFFSET, JSON.stringify(data, replacer)) >>> 0;
   return hash.toString(16);
 }
 

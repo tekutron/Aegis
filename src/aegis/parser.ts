@@ -32,6 +32,7 @@ class Parser {
 
   private statementBody(): Stmt {
     if (this.check("let")) return this.letStmt();
+    if (this.peek().type === "ident" && this.peek().lexeme === "extern" && this.lookahead(1).type === "fn") return this.externStmt();
     if (this.check("fn") && this.lookahead(1).type === "ident") return this.fnStmt();
     if (this.check("if")) return this.ifStmt();
     if (this.check("while")) return this.whileStmt();
@@ -86,6 +87,14 @@ class Parser {
     this.consume("=", "expected '='");
     const expr = this.expression();
     return { type: "let", name: name.lexeme, expr, line: tok.line, col: tok.col };
+  }
+
+  private externStmt(): Stmt {
+    const tok = this.advance();
+    this.consume("fn", "expected 'fn' after extern");
+    const name = this.consume("ident", "expected a C function name");
+    const params = this.paramList();
+    return { type: "extern", name: name.lexeme, params, line: tok.line, col: tok.col };
   }
 
   private fnStmt(): Stmt {

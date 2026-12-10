@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { Proposal } from "./hw/box.ts";
-import { compileMachine, reference } from "./hw/machine.ts";
+import { cHeader, compileMachine, reference, runKernel } from "./hw/machine.ts";
 
 function execute(asm: string) {
   const dir = mkdtempSync(join(tmpdir(), "xae-hw-"));
@@ -38,6 +38,7 @@ describe("x86-64 box", () => {
     "say 40 + 2\n",
     "say 20 / 3\nsay 20 % 3\nsay (0 - 7) / 2\n",
     "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(10)\n",
+    "fn inc(n) {\n  return n + 1\n}\nfn go(n) {\n  let s = n\n  return inc(s)\n}\nsay go(41)\n",
   ];
 
   it("matches the reference interpreter, and the box only shortens", () => {
@@ -56,6 +57,9 @@ describe("x86-64 box", () => {
       const ran = execute(boxed.asm);
       assert.equal(ran.status, 0, ran.stderr);
       assert.deepEqual(linesOf(ran.stdout ?? ""), ref.lines, source);
+      const plainRan = execute(plain.asm);
+      assert.equal(plainRan.status, 0, plainRan.stderr);
+      assert.deepEqual(linesOf(plainRan.stdout ?? ""), ref.lines, source);
       baseline += plain.insns;
       boxedInsns += boxed.insns;
       committed += boxed.trace.filter((row) => row.path === "committed").length;
@@ -111,19 +115,104 @@ describe("x86-64 box", () => {
     }
   });
 
-  it("runs the same integer program on AArch64", () => {
-    const source = "fn add(a, b) {\n  return a + b\n}\nsay add(20, 22)\nsay 20 / 3\n";
-    const compiled = compileMachine(source, { target: "arm64" });
+  it("runs the integer subset on AArch64, including the shield", () => {
+    const source = "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(10)\nsay 20 / 3\nsay (0 - 7) / 2\n";
+    const compiled = compileMachine(source, { target: "arm64", box: false });
     assert.equal(compiled.ok, true);
     if (!compiled.ok) return;
     const dir = mkdtempSync(join(tmpdir(), "xae-arm-"));
-    const file = join(dir, "prog.s");
-    writeFileSync(file, compiled.asm);
+    writeFileSync(join(dir, "prog.s"), compiled.asm);
     const bin = join(dir, "prog");
-    execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, file], { stdio: "pipe" });
+    execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s")], { stdio: "pipe" });
     const ran = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
     assert.equal(ran.status, 0, ran.stderr);
-    assert.deepEqual(linesOf(ran.stdout ?? ""), ["42", "6"]);
+    assert.deepEqual(linesOf(ran.stdout ?? ""), ["45", "6", "-3"]);
+    const wide = compileMachine("fn f(n) {\n  return n + n\n}\nsay f(4503599627370496)\n", { target: "arm64", box: false });
+    assert.equal(wide.ok, true);
+    if (!wide.ok) return;
+    const wideDir = mkdtempSync(join(tmpdir(), "xae-arm-"));
+    writeFileSync(join(wideDir, "prog.s"), wide.asm);
+    const wideBin = join(wideDir, "prog");
+    execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", wideBin, join(wideDir, "prog.s")], { stdio: "pipe" });
+    assert.equal(spawnSync("qemu-aarch64-static", [wideBin], { encoding: "utf8" }).status, 1);
+  });
+
+  it("skips the shield when the box has proved a constant", () => {
+    const compiled = compileMachine("fn c() {\n  return 2 + 3\n}\nsay c()\n");
+    assert.equal(compiled.ok, true);
+    if (!compiled.ok) return;
+    const start = compiled.asm.indexOf("xae_c:");
+    const body = compiled.asm.slice(start, compiled.asm.indexOf("\nmain:"));
+    assert.match(body, /movq \$5, %rax/);
+    assert.doesNotMatch(body, /cmpq/);
+    const ran = execute(compiled.asm);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(linesOf(ran.stdout ?? ""), ["5"]);
+  });
+
+  it("calls C, and C calls the compiled function", () => {
+    const refused = compileMachine("extern fn twice(n)\nsay twice(1)\n");
+    assert.equal(refused.ok, false);
+    const source = "permit foreign\nextern fn twice(n)\nsay twice(21)\n";
+    const compiled = compileMachine(source);
+    assert.equal(compiled.ok, true);
+    if (!compiled.ok) return;
+    assert.match(compiled.asm, /\n {2}call twice\n/);
+    const dir = mkdtempSync(join(tmpdir(), "xae-abi-"));
+    writeFileSync(join(dir, "prog.s"), compiled.asm);
+    writeFileSync(join(dir, "twice.c"), "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 2; }\n");
+    const bin = join(dir, "prog");
+    execFileSync("gcc", ["-o", bin, join(dir, "prog.s"), join(dir, "twice.c")], { stdio: "pipe" });
+    const ran = spawnSync(bin, { encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(linesOf(ran.stdout ?? ""), ["42"]);
+
+    const header = cHeader("fn add(a, b) {\n  return a + b\n}\n");
+    const add = compileMachine("fn add(a, b) {\n  return a + b\n}\n");
+    assert.equal(typeof header, "string");
+    assert.equal(add.ok, true);
+    if (typeof header !== "string" || !add.ok) return;
+    const host = mkdtempSync(join(tmpdir(), "xae-host-"));
+    const mainAt = add.asm.indexOf("\nmain:");
+    const overflow = add.asm.indexOf(".globl xae_overflow");
+    writeFileSync(join(host, "add.s"), add.asm.slice(0, mainAt) + "\n" + add.asm.slice(overflow));
+    writeFileSync(join(host, "xae.h"), header);
+    writeFileSync(join(host, "main.c"), '#include "xae.h"\n#include <stdio.h>\nint main(void) { printf("%ld\\n", (long)xae_add(20, 22)); return 0; }\n');
+    const hostBin = join(host, "prog");
+    execFileSync("gcc", ["-I", host, "-o", hostBin, join(host, "main.c"), join(host, "add.s")], { stdio: "pipe" });
+    const hosted = spawnSync(hostBin, { encoding: "utf8" });
+    assert.equal(hosted.status, 0, hosted.stderr);
+    assert.deepEqual(linesOf(hosted.stdout ?? ""), ["42"]);
+  });
+
+  it("runs the kernel IR on the CPU", () => {
+    const add = runKernel("fn add(a, b) {\n  return a + b\n}\n", "add", [20n, 22n]);
+    assert.deepEqual(add, { value: 42n });
+    const sum = runKernel(
+      "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\n",
+      "sum",
+      [10n],
+    );
+    assert.deepEqual(sum, { value: 45n });
+    const divided = runKernel("fn q(n) {\n  return n / 0\n}\n", "q", [1n]);
+    assert.deepEqual(divided, { error: "division by zero" });
+  });
+
+  it("rejects an instruction proposal that drops a live store", () => {
+    const source = "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(10)\n";
+    const compiled = compileMachine(source, {
+      predict: (kind) => (kind === "expr" ? { tag: "insns", insns: [{ op: "imm", value: 0n }] } : null),
+    });
+    assert.equal(compiled.ok, true);
+    if (!compiled.ok) return;
+    assert.ok(compiled.trace.some((row) => row.path === "rolled-back"));
+    const dir = mkdtempSync(join(tmpdir(), "xae-store-"));
+    const bin = join(dir, "prog");
+    writeFileSync(join(dir, "prog.s"), compiled.asm);
+    execFileSync("gcc", ["-o", bin, join(dir, "prog.s")], { stdio: "pipe" });
+    const ran = spawnSync(bin, { encoding: "utf8", timeout: 2000 });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(linesOf(ran.stdout ?? ""), ["45"]);
   });
 
   it("emits a PTX function through the same box", () => {

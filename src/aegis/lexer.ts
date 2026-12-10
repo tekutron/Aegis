@@ -87,6 +87,27 @@ export interface LexOptions {
   comments?: boolean;
 }
 
+const SINGLES: Record<string, TokenType> = {
+  "(": "(",
+  ")": ")",
+  "{": "{",
+  "}": "}",
+  "[": "[",
+  "]": "]",
+  ".": ".",
+  ",": ",",
+  ":": ":",
+  "=": "=",
+  "<": "<",
+  ">": ">",
+  "+": "+",
+  "-": "-",
+  "*": "*",
+  "/": "/",
+  "%": "%",
+  ";": "semi",
+};
+
 export function lex(source: string, options: LexOptions = {}): Token[] {
   const tokens: Token[] = [];
   let i = 0;
@@ -219,32 +240,12 @@ export function lex(source: string, options: LexOptions = {}): Token[] {
       continue;
     }
 
-    const singles: Record<string, TokenType> = {
-      "(": "(",
-      ")": ")",
-      "{": "{",
-      "}": "}",
-      "[": "[",
-      "]": "]",
-      ".": ".",
-      ",": ",",
-      ":": ":",
-      "=": "=",
-      "<": "<",
-      ">": ">",
-      "+": "+",
-      "-": "-",
-      "*": "*",
-      "/": "/",
-      "%": "%",
-      ";": "semi",
-    };
-
-    if (ch in singles) {
+    const single = SINGLES[ch];
+    if (single) {
       advance();
       if (ch === "(" || ch === "[") depth += 1;
       if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
-      emit(singles[ch], start, startLine, startCol);
+      emit(single, start, startLine, startCol);
       continue;
     }
 

@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fingerprint, verifyInsns, type Insn, type Proposal } from "./box.ts";
-import { checkArm, checkResult, survey } from "./machine.ts";
+import { checkArm, checkResult, provenConstant, survey } from "./machine.ts";
 
 type Row = { tag: "insns"; insns: Insn[] } | { tag: "result"; value: string } | { tag: "arm"; take: 0 | 1 };
 
@@ -126,6 +126,18 @@ function keep(kind: string, key: string, proposal: Proposal) {
 const rand = rng(0x5ea1);
 const sources: string[] = [];
 for (let i = 0; i < 40; i++) sources.push(program(rand, i));
+sources.push(`fn sum(n) {
+  let s = 0
+  let i = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  return s
+}
+say sum(10)
+say sum(2000000)
+`);
 for (let a = 0; a <= 6; a++) {
   for (let b = 0; b <= 6; b++) {
     for (const op of ["+", "-", "*"]) sources.push(`say ${a} ${op} ${b}\n`);
@@ -178,6 +190,8 @@ for (const source of sources) {
       rec.args?.forEach(walk);
     };
     walk(expr);
+    const proven = provenConstant(expr, seen.fns);
+    if (proven !== null && checkResult(expr, seen.fns, proven)) keep("result", key, { tag: "result", value: proven });
     for (const value of guessed([...pool].map(BigInt))) {
       if (!checkResult(expr, seen.fns, value)) continue;
       keep("result", key, { tag: "result", value });
