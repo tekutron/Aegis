@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fingerprint, verifyInsns, type Insn, type Proposal } from "./box.ts";
-import { checkArm, checkResult, proveSum, provenConstant, survey } from "./machine.ts";
+import { checkArm, checkResult, proveFib, provePrimes, proveSum, provenConstant, survey } from "./machine.ts";
 
 type Row = { tag: "insns"; insns: Insn[] } | { tag: "result"; value: string } | { tag: "arm"; take: 0 | 1 };
 
@@ -128,6 +128,33 @@ function keep(kind: string, key: string, proposal: Proposal) {
 const rand = rng(0x5ea1);
 const sources: string[] = [];
 for (let i = 0; i < 40; i++) sources.push(program(rand, i));
+sources.push(`permit foreign
+extern fn readn()
+fn fib(n) {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+say fib(readn())
+`);
+sources.push(`permit foreign
+extern fn readn()
+fn primes(n) {
+  let c = 0
+  let i = 2
+  while i < n {
+    let p = 1
+    let d = 2
+    while p and d * d <= i {
+      if i % d == 0 { p = 0 }
+      if p { d = d + 1 }
+    }
+    if p { c = c + 1 }
+    i = i + 1
+  }
+  return c
+}
+say primes(readn())
+`);
 sources.push(`fn sum(n) {
   let s = 0
   let i = 0
@@ -140,6 +167,97 @@ sources.push(`fn sum(n) {
 say sum(10)
 say sum(2000000)
 `);
+
+function fibGuess(cap: bigint): Insn[] {
+  const slow = ".LqS";
+  const base = ".LqB";
+  const end = ".LqE";
+  const out: Insn[] = [
+    { op: "load", slot: 0 },
+    { op: "jfi", cc: "le", value: cap, name: slow },
+    { op: "load", slot: 0 },
+    { op: "jfi", cc: "gt", value: 1n, name: base },
+    { op: "imm", value: 0n },
+    { op: "store", slot: 1, proven: true },
+    { op: "imm", value: 1n },
+    { op: "store", slot: 2, proven: true },
+  ];
+  for (let s = 6; s >= 0; s--) {
+    const skip = `.LqK${s}`;
+    out.push(
+      { op: "load", slot: 2 },
+      { op: "add", slot: 2, bare: true },
+      { op: "sub", slot: 1 },
+      { op: "store", slot: 3, proven: true },
+      { op: "load", slot: 3 },
+      { op: "mul", slot: 1 },
+      { op: "store", slot: 3, proven: true },
+      { op: "load", slot: 1 },
+      { op: "mul", slot: 1 },
+      { op: "store", slot: 1, proven: true },
+      { op: "load", slot: 2 },
+      { op: "mul", slot: 2 },
+      { op: "add", slot: 1, bare: true },
+      { op: "store", slot: 2, proven: true },
+      { op: "load", slot: 3 },
+      { op: "store", slot: 1, proven: true },
+      { op: "load", slot: 0 },
+      { op: "divi", value: 1n << BigInt(s) },
+      { op: "remi", value: 2n },
+      { op: "jz", name: skip },
+      { op: "load", slot: 1 },
+      { op: "add", slot: 2, bare: true },
+      { op: "store", slot: 3, proven: true },
+      { op: "load", slot: 2 },
+      { op: "store", slot: 1, proven: true },
+      { op: "load", slot: 3 },
+      { op: "store", slot: 2, proven: true },
+      { op: "label", name: skip },
+    );
+  }
+  out.push(
+    { op: "load", slot: 1 },
+    { op: "jmp", name: end },
+    { op: "label", name: base },
+    { op: "load", slot: 0 },
+    { op: "jmp", name: end },
+    { op: "label", name: slow },
+    { op: "trap" },
+    { op: "label", name: end },
+    { op: "ret" },
+  );
+  return out;
+}
+
+function primeGuess(reference: Insn[], lim: bigint): Insn[] {
+  const slow = ".LqP";
+  return [
+    { op: "load", slot: 0 },
+    { op: "jfi", cc: "le", value: lim, name: slow },
+    { op: "pcount", slot: 0, slow },
+    { op: "ret" },
+    { op: "label", name: slow },
+    ...reference,
+  ];
+}
+
+function qbits(seed: number): boolean[] {
+  const phase = Array.from({ length: 6 }, () => Math.PI / 4);
+  const out: boolean[] = [];
+  let a = seed >>> 0;
+  const next = () => {
+    a = Math.imul(a ^ (a >>> 15), 1 | a) >>> 0;
+    return ((a ^ (a >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let step = 0; step < 8; step++) {
+    const bit = phase.map((th) => Math.sin(th) * Math.sin(th) >= next());
+    out.push(...bit);
+    const mean = phase.reduce((s, th) => s + th, 0) / phase.length;
+    for (let i = 0; i < phase.length; i++) phase[i] += 0.2 * (mean - phase[i]) + (bit[i] ? -0.15 : 0.15);
+  }
+  return out;
+}
+
 for (let a = 0; a <= 6; a++) {
   for (let b = 0; b <= 6; b++) {
     for (const op of ["+", "-", "*"]) sources.push(`say ${a} ${op} ${b}\n`);
@@ -212,6 +330,29 @@ for (const source of sources) {
     for (const candidate of candidates) {
       loopTried++;
       if (!proveSum(loop, candidate)) continue;
+      loopKept++;
+      keep("expr", key, { tag: "insns", insns: candidate });
+    }
+  }
+  for (const skip of seen.skips) {
+    const key = `q:${fingerprint(skip)}`;
+    const bits = qbits(skip.length);
+    const recursive = skip.some((insn) => insn.op === "call");
+    const fibs = recursive ? [fibGuess(78n)] : [];
+    if (recursive && bits[0]) fibs.push(fibGuess(77n));
+    if (recursive && bits[1]) fibs.push(fibGuess(80n));
+    const primes = recursive ? [] : [primeGuess(skip, 1048576n)];
+    if (!recursive && bits[2]) primes.push(primeGuess(skip, 1024n));
+    if (!recursive && bits[3]) primes.push(primeGuess(skip.slice(0, Math.max(0, skip.length - 1)), 1048576n));
+    for (const candidate of fibs) {
+      loopTried++;
+      if (!proveFib(skip, candidate)) continue;
+      loopKept++;
+      keep("expr", key, { tag: "insns", insns: candidate });
+    }
+    for (const candidate of primes) {
+      loopTried++;
+      if (!provePrimes(skip, candidate)) continue;
       loopKept++;
       keep("expr", key, { tag: "insns", insns: candidate });
     }

@@ -378,6 +378,42 @@ describe("x86-64 box", () => {
     assert.deepEqual(runKernel("fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\n", "sum", [10n]), { value: 45n });
   });
 
+  it("counts primes and fib with a checked proposal on both CPUs", () => {
+    const fib = "fn fib(n) {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\nsay fib(0)\nsay fib(1)\nsay fib(10)\n";
+    const primes = "fn primes(n) {\n  let c = 0\n  let i = 2\n  while i < n {\n    let p = 1\n    let d = 2\n    while p and d * d <= i {\n      if i % d == 0 { p = 0 }\n      if p { d = d + 1 }\n    }\n    if p { c = c + 1 }\n    i = i + 1\n  }\n  return c\n}\nsay primes(1)\nsay primes(10)\nsay primes(100)\n";
+    for (const source of [fib, primes]) {
+      const ref = reference(source);
+      assert.ok("lines" in ref);
+      for (const target of [undefined, "arm64"] as const) {
+        const compiled = compileMachine(source, { target });
+        assert.equal(compiled.ok, true);
+        if (!compiled.ok || !("lines" in ref)) continue;
+        assert.ok(compiled.trace.some((row) => row.path === "committed"));
+        if (target === "arm64") {
+          const dir = mkdtempSync(join(tmpdir(), "xae-q-"));
+          writeFileSync(join(dir, "prog.s"), compiled.asm);
+          const bin = join(dir, "prog");
+          execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s")], { stdio: "pipe" });
+          const ran = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
+          assert.equal(ran.status, 0, ran.stderr);
+          assert.deepEqual(linesOf(ran.stdout ?? ""), ref.lines);
+        } else {
+          const ran = execute(compiled.asm);
+          assert.equal(ran.status, 0, ran.stderr);
+          assert.deepEqual(linesOf(ran.stdout ?? ""), ref.lines);
+        }
+      }
+    }
+    const lie = compileMachine(fib, { predict: () => ({ tag: "insns", insns: [{ op: "imm", value: 1n }] }) });
+    assert.equal(lie.ok, true);
+    if (lie.ok) {
+      const ran = execute(lie.asm);
+      assert.equal(ran.status, 0);
+      assert.deepEqual(linesOf(ran.stdout ?? ""), ["0", "1", "55"]);
+      assert.ok(lie.trace.some((row) => row.path === "rolled-back"));
+    }
+  });
+
   it("emits a PTX function through the same box", () => {
     const compiled = compileMachine("fn add(a, b) {\n  return a + b\n}\n", { target: "ptx" });
     assert.equal(compiled.ok, true);

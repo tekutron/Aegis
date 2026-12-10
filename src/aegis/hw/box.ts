@@ -36,7 +36,8 @@ export type Insn =
   | { op: "jfi"; cc: Cmp; value: bigint; name: string }
   | { op: "inrange"; slot: number }
   | { op: "trap" }
-  | { op: "stepsum"; acc: number; ind: number; bound: number; head: string };
+  | { op: "stepsum"; acc: number; ind: number; bound: number; head: string }
+  | { op: "pcount"; slot: number; slow: string };
 
 export type Proposal =
   | { tag: "insns"; insns: Insn[] }
@@ -119,7 +120,7 @@ function simulate(insns: Insn[]): Sim | null {
   const effects: string[] = [];
   let calls = 0;
   for (const insn of insns) {
-    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym" || insn.op === "trap" || insn.op === "stepsum") return null;
+    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym" || insn.op === "trap" || insn.op === "stepsum" || insn.op === "pcount") return null;
     if (insn.op === "inrange") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;
       effects.push(`inrange ${insn.slot}`);
@@ -191,7 +192,9 @@ function replacer(_key: string, value: unknown): unknown {
  *  result, the same stores, and the same calls and prints as the reference
  *  sequence. A call to a C function is not the same effect as a call to an
  *  Xae function. A sequence with branches is accepted only when it is identical
- *  to the reference, because this checker does not prove across jumps. */
+ *  to the reference, because this checker does not prove across jumps.
+ *  A different checker may accept a proposal this one rejects, and only when
+ *  that checker has proved the same result for every input. */
 export function verifyInsns(reference: Insn[], proposed: Insn[]): Verdict {
   if (reference.length === proposed.length && reference.every((insn, i) => sameInsn(insn, proposed[i]))) return { ok: true };
   const left = simulate(reference);
@@ -241,6 +244,7 @@ function hashInsns(insns: Insn[]): number {
     if ("ind" in insn) hash = mix(hash, insn.ind + 1);
     if ("bound" in insn) hash = mix(hash, insn.bound + 1);
     if ("head" in insn) hash = mixStr(hash, insn.head);
+    if ("slow" in insn) hash = mixStr(hash, insn.slow);
     if ("bare" in insn && insn.bare) hash = mix(hash, 17);
     if ("direct" in insn && insn.direct) hash = mix(hash, 23);
     if ("proven" in insn && insn.proven) hash = mix(hash, 19);
