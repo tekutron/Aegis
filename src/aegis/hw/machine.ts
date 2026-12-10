@@ -61,7 +61,8 @@ type HwStmt =
   | { k: "expr"; x: HwExpr }
   | { k: "if"; c: HwExpr; t: HwStmt[]; e: HwStmt[] }
   | { k: "while"; c: HwExpr; body: HwStmt[] }
-  | { k: "for"; name: string; start: HwExpr; end: HwExpr; step: bigint; body: HwStmt[] };
+  | { k: "for"; name: string; start: HwExpr; end: HwExpr; step: HwExpr; body: HwStmt[] }
+  | { k: "guard"; c: HwExpr; message: HwExpr | null };
 
 type HwFn = { name: string; params: string[]; body: HwStmt[]; extern?: boolean };
 type HwProg = { fns: HwFn[]; main: HwStmt[] };
@@ -122,6 +123,7 @@ function stmtsOf(stmts: Stmt[]): HwStmt[] {
     else if (stmt.type === "if") out.push({ k: "if", c: exprOf(stmt.cond), t: stmtsOf(stmt.then), e: stmt.else ? stmtsOf(stmt.else) : [] });
     else if (stmt.type === "while") out.push({ k: "while", c: exprOf(stmt.cond), body: stmtsOf(stmt.body) });
     else if (stmt.type === "for") out.push(forRange(stmt));
+    else if (stmt.type === "guard") out.push({ k: "guard", c: exprOf(stmt.expr), message: stmt.message ? exprOf(stmt.message) : null });
     else if (stmt.type === "block") out.push(...stmtsOf(stmt.body));
     else fail(`${stmt.type} is outside the x86-64 subset`);
   }
@@ -135,13 +137,12 @@ function forRange(stmt: Extract<Stmt, { type: "for" }>): HwStmt {
   if (args.length < 1 || args.length > 3) fail("range() takes 1, 2, or 3 integers");
   const start = args.length === 1 ? { k: "num" as const, v: 0n } : exprOf(args[0]);
   const end = exprOf(args[args.length === 1 ? 0 : 1]);
-  let step = 1n;
-    if (args.length === 3) {
+  let step: HwExpr = { k: "num", v: 1n };
+  if (args.length === 3) {
     const raw = exprOf(args[2]);
     const folded = raw.k === "num" ? raw.v : raw.k === "neg" && raw.x.k === "num" ? -raw.x.v : null;
-    if (folded === null) fail("range() step must be a constant integer");
     if (folded === 0n) fail("range() step cannot be 0");
-    step = folded;
+    step = folded === null ? raw : { k: "num", v: folded };
   }
   return { k: "for", name: stmt.name, start, end, step, body: stmtsOf(stmt.body) };
 }
@@ -284,17 +285,24 @@ function evalBody(stmts: HwStmt[], env: Env, fns: Map<string, HwFn>, fuel: { n: 
           scopes.pop();
           if (jumped !== undefined) return jumped;
         }
+      } else if (stmt.k === "guard") {
+        if (evalExpr(stmt.c, envOf(), fns, fuel, heap) === 0n) {
+          throw new Error(stmt.message ? show(heap, evalExpr(stmt.message, envOf(), fns, fuel, heap), false) : "guard failed");
+        }
       } else if (stmt.k === "for") {
         let i = evalExpr(stmt.start, envOf(), fns, fuel, heap);
         const end = evalExpr(stmt.end, envOf(), fns, fuel, heap);
+        const step = evalExpr(stmt.step, envOf(), fns, fuel, heap);
+        if (isRef(step)) throw new Error("range() expects an integer");
+        if (step === 0n) throw new Error("range() step cannot be 0");
         for (;;) {
           if (fuel.n-- <= 0) throw new Error("fuel");
-          if (stmt.step > 0n ? i >= end : i <= end) break;
+          if (step > 0n ? i >= end : i <= end) break;
           scopes.push(new Map([[stmt.name, i]]));
           const jumped = walk(stmt.body);
           scopes.pop();
           if (jumped !== undefined) return jumped;
-          i = fit(i + stmt.step);
+          i = fit(i + step);
         }
       }
     }
@@ -759,24 +767,50 @@ function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Ins
       emitStmtList(stmt.body, ctx, labels, out);
       ctx.prove = saved;
       out.push({ op: "jmp", name: head }, { op: "label", name: end });
+    } else if (stmt.k === "guard") {
+      const failL = `.Lxae_${labels.n++}`;
+      const okL = `.Lxae_${labels.n++}`;
+      emitBranch(stmt.c, ctx, failL, out);
+      out.push({ op: "jmp", name: okL }, { op: "label", name: failL });
+      const why: HwExpr = stmt.message ?? { k: "str", v: "guard failed" };
+      out.push(...callRuntime("xaert_fail", [{ expr: why, raw: true }], ctx), { op: "label", name: okL });
     } else if (stmt.k === "for") {
       ctx.slots.push(new Map());
       const slot = bind(ctx, stmt.name);
       const endIsNum = stmt.end.k === "num";
       const endSlot = endIsNum ? -1 : bind(ctx, `end#${slot}`);
+      const stepIsNum = stmt.step.k === "num";
+      const stepSlot = stepIsNum ? -1 : bind(ctx, `step#${slot}`);
       if (!endIsNum) out.push(...placed(stmt.end, ctx, [{ op: "store", slot: endSlot }]));
       out.push(...placed(stmt.start, ctx, [{ op: "store", slot }]));
       const head = `.Lxae_${labels.n++}`;
       const end = `.Lxae_${labels.n++}`;
-      const up = stmt.step > 0n;
-      out.push({ op: "label", name: head }, { op: "load", slot });
-      if (endIsNum) out.push({ op: "jfi", cc: up ? "lt" : "gt", value: (stmt.end as { k: "num"; v: bigint }).v, name: end });
-      else out.push({ op: "jf", cc: up ? "lt" : "gt", slot: endSlot, name: end });
-      emitStmtList(stmt.body, ctx, labels, out);
-      const step: HwExpr = { k: "bin", op: "+", l: { k: "name", name: stmt.name }, r: { k: "num", v: stmt.step } };
-      const tight = stmt.start.k === "num" && (stmt.step === 1n || stmt.step === -1n) && !writesName(stmt.body, stmt.name);
-      out.push(...placed(step, ctx, [{ op: "store", slot, ...(tight ? { proven: true } : {}) }]));
-      out.push({ op: "jmp", name: head }, { op: "label", name: end });
+      if (stepIsNum && stmt.step.k === "num") {
+        const up = stmt.step.v > 0n;
+        out.push({ op: "label", name: head }, { op: "load", slot });
+        if (endIsNum) out.push({ op: "jfi", cc: up ? "lt" : "gt", value: (stmt.end as { k: "num"; v: bigint }).v, name: end });
+        else out.push({ op: "jf", cc: up ? "lt" : "gt", slot: endSlot, name: end });
+        emitStmtList(stmt.body, ctx, labels, out);
+        const step: HwExpr = { k: "bin", op: "+", l: { k: "name", name: stmt.name }, r: { k: "num", v: stmt.step.v } };
+        const tight = stmt.start.k === "num" && (stmt.step.v === 1n || stmt.step.v === -1n) && !writesName(stmt.body, stmt.name);
+        out.push(...placed(step, ctx, [{ op: "store", slot, ...(tight ? { proven: true } : {}) }]));
+        out.push({ op: "jmp", name: head }, { op: "label", name: end });
+      } else {
+        out.push(...placed(stmt.step, ctx, [{ op: "store", slot: stepSlot }]));
+        const negL = `.Lxae_${labels.n++}`;
+        const bodyL = `.Lxae_${labels.n++}`;
+        out.push({ op: "load", slot: stepSlot }, { op: "cmpi", cc: "eq", value: 0n }, { op: "jz", name: head }, { op: "trap" });
+        out.push({ op: "label", name: head }, { op: "load", slot: stepSlot }, { op: "cmpi", cc: "gt", value: 0n }, { op: "jz", name: negL }, { op: "load", slot });
+        if (endIsNum) out.push({ op: "jfi", cc: "lt", value: (stmt.end as { k: "num"; v: bigint }).v, name: end });
+        else out.push({ op: "jf", cc: "lt", slot: endSlot, name: end });
+        out.push({ op: "jmp", name: bodyL }, { op: "label", name: negL }, { op: "load", slot });
+        if (endIsNum) out.push({ op: "jfi", cc: "gt", value: (stmt.end as { k: "num"; v: bigint }).v, name: end });
+        else out.push({ op: "jf", cc: "gt", slot: endSlot, name: end });
+        out.push({ op: "label", name: bodyL });
+        emitStmtList(stmt.body, ctx, labels, out);
+        const step: HwExpr = { k: "bin", op: "+", l: { k: "name", name: stmt.name }, r: { k: "name", name: `step#${slot}` } };
+        out.push(...placed(step, ctx, [{ op: "store", slot }]), { op: "jmp", name: head }, { op: "label", name: end });
+      }
       ctx.slots.pop();
     }
   }
@@ -814,6 +848,7 @@ function countLocals(stmts: HwStmt[], ctx: Ctx): void {
       ctx.slots.push(new Map());
       bind(ctx, stmt.name);
       if (stmt.end.k !== "num") bind(ctx, `end#${ctx.cursor}`);
+      if (stmt.step.k !== "num") bind(ctx, `step#${ctx.cursor}`);
       countLocals(stmt.body, ctx);
       ctx.slots.pop();
     }
@@ -841,7 +876,8 @@ function touchesData(list: HwStmt[]): boolean {
     if (stmt.k === "setIndex" || stmt.k === "setField") return true;
     if (stmt.k === "if" && (note(stmt.c) || touchesData(stmt.t) || touchesData(stmt.e))) return true;
     if (stmt.k === "while" && (note(stmt.c) || touchesData(stmt.body))) return true;
-    if (stmt.k === "for" && (note(stmt.start) || note(stmt.end) || touchesData(stmt.body))) return true;
+    if (stmt.k === "guard" && (note(stmt.c) || (stmt.message ? note(stmt.message) : false))) return true;
+    if (stmt.k === "for" && (note(stmt.start) || note(stmt.end) || note(stmt.step) || touchesData(stmt.body))) return true;
   }
   return false;
 }
@@ -879,9 +915,13 @@ function paramIsRef(body: HwStmt[], name: string): boolean {
       } else if (stmt.k === "while") {
         note(stmt.c);
         stmts(stmt.body);
+      } else if (stmt.k === "guard") {
+        note(stmt.c);
+        if (stmt.message) note(stmt.message);
       } else if (stmt.k === "for") {
         note(stmt.start);
         note(stmt.end);
+        note(stmt.step);
         stmts(stmt.body);
       }
     }
@@ -1051,6 +1091,7 @@ function printInsns(insns: Insn[], params: number, mem: (slot: number) => string
     else if (insn.op === "label") lines.push(`${insn.name}:`);
     else if (insn.op === "jmp") lines.push(`jmp ${insn.name}`);
     else if (insn.op === "jz") lines.push("testq %rax, %rax", `jz ${insn.name}`);
+    else if (insn.op === "trap") lines.push("jmp xae_overflow");
     else if (insn.op === "jf" || insn.op === "jfi") {
       const jump = insn.cc === "lt" ? "jge" : insn.cc === "le" ? "jg" : insn.cc === "gt" ? "jle" : insn.cc === "ge" ? "jl" : insn.cc === "eq" ? "jne" : "je";
       if (insn.op === "jf") lines.push(`cmpq ${source(insn.slot)}, %rax`, `${jump} ${insn.name}`);
@@ -1293,6 +1334,7 @@ function execFn(fns: FnEmit[], fn: FnEmit, args: bigint[], heap: Heap, strs: str
       const right = insn.op === "jf" ? slots[insn.slot] : insn.value;
       if (cmpBit(insn.cc, rax, right) === 0n) ip = (labels.get(insn.name) ?? ip) + 1;
     } else if (insn.op === "inrange") slots[insn.slot] = fit(slots[insn.slot]);
+    else if (insn.op === "trap") throw new Error("range() step cannot be 0");
     else if (insn.op === "ret") return insn.ref || insn.proven || (insn.dyn && isRef(rax)) ? rax : fit(rax);
   }
   return rax;

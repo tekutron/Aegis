@@ -268,6 +268,40 @@ describe("x86-64 box", () => {
     if (integer.ok) assert.equal(integer.asm.includes("xaert_"), false);
   });
 
+  it("guards and counts with a runtime range step", () => {
+    const pass = "fn f(n) {\n  guard n > 0 : \"need n\"\n  return n\n}\nsay f(4)\n";
+    const step = "fn s(n, step) {\n  let t = 0\n  for i in range(0, n, step) {\n    t = t + i\n  }\n  return t\n}\nsay s(10, 2)\nsay s(5, 0 - 1)\n";
+    for (const source of [pass, step]) {
+      const ref = reference(source);
+      const x64 = compileMachine(source, { box: false });
+      const arm = compileMachine(source, { target: "arm64", box: false });
+      assert.equal(x64.ok, true);
+      assert.equal(arm.ok, true);
+      assert.ok("lines" in ref);
+      if (!x64.ok || !arm.ok || !("lines" in ref)) continue;
+      const ran = linkAndRun(x64.asm);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(linesOf(ran.stdout ?? ""), ref.lines);
+      const dir = mkdtempSync(join(tmpdir(), "xae-arm-gr-"));
+      writeFileSync(join(dir, "prog.s"), arm.asm);
+      const bin = join(dir, "prog");
+      execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s"), runtime], { stdio: "pipe" });
+      const qemu = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
+      assert.equal(qemu.status, 0, qemu.stderr);
+      assert.deepEqual(linesOf(qemu.stdout ?? ""), ref.lines);
+    }
+    assert.deepEqual(reference("fn f(n) {\n  guard n > 0\n  return n\n}\nsay f(0)\n"), { error: "guard failed" });
+    const breach = compileMachine("fn f(n) {\n  guard n > 0 : \"need n\"\n  return n\n}\nsay f(0)\n", { box: false });
+    assert.equal(breach.ok, true);
+    if (breach.ok) {
+      const ran = linkAndRun(breach.asm);
+      assert.equal(ran.status, 1);
+      assert.match(ran.stderr ?? "", /need n/);
+    }
+    assert.deepEqual(reference("fn s(step) {\n  let t = 0\n  for i in range(0, 4, step) {\n    t = t + 1\n  }\n  return t\n}\nsay s(0)\n"), { error: "range() step cannot be 0" });
+    assert.deepEqual(runKernel("fn s(n, step) {\n  let t = 0\n  for i in range(0, n, step) {\n    t = t + i\n  }\n  return t\n}\n", "s", [10n, 2n]), { value: 20n });
+  });
+
   it("emits a PTX function through the same box", () => {
     const compiled = compileMachine("fn add(a, b) {\n  return a + b\n}\n", { target: "ptx" });
     assert.equal(compiled.ok, true);

@@ -34,7 +34,8 @@ export type Insn =
   | { op: "jz"; name: string }
   | { op: "jf"; cc: Cmp; slot: number; name: string }
   | { op: "jfi"; cc: Cmp; value: bigint; name: string }
-  | { op: "inrange"; slot: number };
+  | { op: "inrange"; slot: number }
+  | { op: "trap" };
 
 export type Proposal =
   | { tag: "insns"; insns: Insn[] }
@@ -117,7 +118,7 @@ function simulate(insns: Insn[]): Sim | null {
   const effects: string[] = [];
   let calls = 0;
   for (const insn of insns) {
-    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym") return null;
+    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym" || insn.op === "trap") return null;
     if (insn.op === "inrange") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;
       effects.push(`inrange ${insn.slot}`);
