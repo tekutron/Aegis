@@ -7,7 +7,7 @@ export type Cmp = "lt" | "le" | "gt" | "ge" | "eq" | "ne";
 export type Insn =
   | { op: "imm"; value: bigint }
   | { op: "load"; slot: number }
-  | { op: "store"; slot: number; proven?: boolean }
+  | { op: "store"; slot: number; proven?: boolean; ref?: boolean; dyn?: boolean }
   | { op: "add"; slot: number }
   | { op: "sub"; slot: number }
   | { op: "mul"; slot: number }
@@ -19,13 +19,15 @@ export type Insn =
   | { op: "div"; slot: number }
   | { op: "rem"; slot: number }
   | { op: "neg" }
-  | { op: "argslot"; i: number; slot: number }
+  | { op: "argslot"; i: number; slot: number; raw?: boolean }
   | { op: "cmp"; cc: Cmp; slot: number }
   | { op: "cmpi"; cc: Cmp; value: bigint }
-  | { op: "arg"; i: number }
+  | { op: "arg"; i: number; raw?: boolean }
   | { op: "call"; name: string; n: number; foreign?: boolean }
-  | { op: "say"; proven?: boolean }
-  | { op: "ret"; proven?: boolean }
+  | { op: "say"; proven?: boolean; ref?: boolean; dyn?: boolean }
+  | { op: "ret"; proven?: boolean; ref?: boolean; dyn?: boolean }
+  | { op: "lit"; id: number }
+  | { op: "sym"; id: number }
   | { op: "shield" }
   | { op: "label"; name: string }
   | { op: "jmp"; name: string }
@@ -115,7 +117,7 @@ function simulate(insns: Insn[]): Sim | null {
   const effects: string[] = [];
   let calls = 0;
   for (const insn of insns) {
-    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi") return null;
+    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym") return null;
     if (insn.op === "inrange") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;
       effects.push(`inrange ${insn.slot}`);
@@ -229,7 +231,10 @@ function hashInsns(insns: Insn[]): number {
     if ("i" in insn) hash = mix(hash, insn.i + 1);
     if ("n" in insn) hash = mix(hash, insn.n + 1);
     if ("name" in insn) hash = mixStr(hash, insn.name);
+    if ("id" in insn) hash = mix(hash, insn.id + 1);
     if ("foreign" in insn && insn.foreign) hash = mix(hash, 7);
+    if ("raw" in insn && insn.raw) hash = mix(hash, 11);
+    if ("ref" in insn && insn.ref) hash = mix(hash, 13);
   }
   return hash >>> 0;
 }

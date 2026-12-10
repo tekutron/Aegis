@@ -8,6 +8,16 @@ import { describe, it } from "node:test";
 import type { Proposal } from "./hw/box.ts";
 import { cHeader, compileMachine, reference, runKernel } from "./hw/machine.ts";
 
+const runtime = join(process.cwd(), "src/aegis/hw/heap.c");
+
+function linkAndRun(asm: string) {
+  const dir = mkdtempSync(join(tmpdir(), "xae-hw-"));
+  writeFileSync(join(dir, "prog.s"), asm);
+  const bin = join(dir, "prog");
+  execFileSync("gcc", ["-o", bin, join(dir, "prog.s"), runtime], { stdio: "pipe" });
+  return spawnSync(bin, { encoding: "utf8" });
+}
+
 function execute(asm: string) {
   const dir = mkdtempSync(join(tmpdir(), "xae-hw-"));
   const file = join(dir, "prog.s");
@@ -88,7 +98,7 @@ describe("x86-64 box", () => {
   });
 
   it("refuses programs outside the integer subset", () => {
-    const refused = compileMachine("say \"no\"\n");
+    const refused = compileMachine("say [1, 2]\n");
     assert.equal(refused.ok, false);
     const range = compileMachine("for i in items { say i }\n");
     assert.equal(range.ok, false);
@@ -216,6 +226,46 @@ describe("x86-64 box", () => {
     const ran = spawnSync(bin, { encoding: "utf8", timeout: 2000 });
     assert.equal(ran.status, 0, ran.stderr);
     assert.deepEqual(linesOf(ran.stdout ?? ""), ["45"]);
+  });
+
+  it("runs records, vectors, and strings on both CPUs", () => {
+    const programs = [
+      'say "hello"\n',
+      'say "a" + "b"\n',
+      'say "n " + 4\n',
+      'say len("hi")\n',
+      'say "ab"[-1]\n',
+      "let v = vec [1, 2, 3]\nsay v[1]\nv[0] = 9\nsay v\nsay v + 1\n",
+      'let s = seal {a: 1, b: "z"}\nsay s\nsay s.b\ns.a = 5\nsay s.a\n',
+      "fn first(v) {\n  return v[0]\n}\nsay first(vec [4, 5])\n",
+      'say vec [1, 2] == vec [1, 2]\n',
+    ];
+    for (const source of programs) {
+      const ref = reference(source);
+      const x64 = compileMachine(source);
+      const arm = compileMachine(source, { target: "arm64", box: false });
+      assert.equal(x64.ok, true, source);
+      assert.equal(arm.ok, true, source);
+      assert.ok("lines" in ref, source);
+      if (!x64.ok || !arm.ok || !("lines" in ref)) continue;
+      const ran = linkAndRun(x64.asm);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(linesOf(ran.stdout ?? ""), ref.lines, source);
+      const dir = mkdtempSync(join(tmpdir(), "xae-arm-val-"));
+      writeFileSync(join(dir, "prog.s"), arm.asm);
+      const bin = join(dir, "prog");
+      execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s"), runtime], { stdio: "pipe" });
+      const qemu = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
+      assert.equal(qemu.status, 0, qemu.stderr);
+      assert.deepEqual(linesOf(qemu.stdout ?? ""), ref.lines, source);
+    }
+    const missing = reference('let s = seal {a: 1}\nsay s.b\n');
+    assert.deepEqual(missing, { error: "no field 'b' on this seal" });
+    const kernel = runKernel("fn first() {\n  let v = vec [4, 5]\n  return v[0]\n}\n", "first", []);
+    assert.deepEqual(kernel, { value: 4n });
+    const integer = compileMachine("fn id(n) {\n  return n + 1\n}\nsay id(4)\n");
+    assert.equal(integer.ok, true);
+    if (integer.ok) assert.equal(integer.asm.includes("xaert_"), false);
   });
 
   it("emits a PTX function through the same box", () => {
