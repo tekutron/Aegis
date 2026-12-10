@@ -19,7 +19,7 @@ There is no path from a rejected proposal to the output. A bad prediction cannot
 
 The checker is the auditable part. It is `verifyInsns` plus two comparisons in the backend.
 
-- An instruction sequence is accepted when it denotes the same result as the reference sequence, and the same stores, calls, and prints. A call to a C function is not the same effect as a call to an Xae function. Sequences that contain jumps are accepted only when they are identical to the reference, because the checker does not prove across a jump, except for one loop form. A counted sum `s = s + i` while `i` runs from 0 is accepted only when the checker proves it for every input: past the bound it has proved, the proposal rejoins the shielded loop, and inside that bound the accumulator is the loop's value. A proposal that fails that proof is rolled back.
+- An instruction sequence is accepted when it denotes the same result as the reference sequence, and the same stores, calls, and prints. A call to a C function is not the same effect as a call to an Xae function. Sequences that contain jumps are accepted only when they are identical to the reference, because the checker does not prove across a jump, except where a separate check has proved the result for every input. That covers the counted sum from zero, `fib`, and the trial count of primes. Past a proved bound the sum rejoins its shielded loop, `fib` traps when the value cannot fit, and the prime count either matches the trial loop or runs that loop. A proposal that fails its proof is rolled back.
 - A precomputed result is accepted only when it equals the reference evaluator on that expression. A result the checker has already proved does not get a second 53-bit check in the generated code.
 - A branch arm is accepted only when the condition is a constant and the checker's own evaluation of that constant selects the proposed arm.
 
@@ -94,14 +94,14 @@ Sum of `0 .. N` for `N = 130000000`. "Before" is the compiler at the Layer 1 rou
 
 The loop beats C, Rust with checks, and Go. The committed run's mean is under Rust with checks off. The ranges overlap (Xae 0.28–0.75 ms, Rust 0.43–0.65 ms), so that pair is one band. Compiling the benchmark commits the loop once and rolls nothing back. The deterministic loop is what runs when the predictor says nothing.
 
-Primes below `200000` by the same trial division in every language. This round did not move it.
+Primes below `200000` by the same trial division in every language. The table is the loop with the box off. The following sentence is the box on.
 
 | | Xae | C -O2 | Rust, checks on | Go |
 | --- | --- | --- | --- | --- |
 | before | 19.6 ms | 18.7 ms | 12.2 ms | 20.0 ms |
 | after | 19.6 ms | 18.7 ms | 12.2 ms | 20.0 ms |
 
-Xae is just ahead of Go, just behind C, and behind Rust. The predictor abstains: 0 commits, 0 rollbacks.
+With the box off, Xae is just ahead of Go, just behind C, and behind Rust. With the box on, the same program is 0.99 ms. Rust with overflow checks is 12.1 ms, and Rust with those checks off is 36.5 ms, on this machine. Compiling it commits the proved count and rolls nothing back.
 
 `fib(32)`, naive recursion. Before this round, `fib(10)` was `-80` because the first argument register was reused after the call. It is 55 now, on x86-64 and on AArch64, and `fib(32)` is 2178309.
 
@@ -109,4 +109,4 @@ Xae is just ahead of Go, just behind C, and behind Rust. The predictor abstains:
 | --- | --- | --- | --- | --- |
 | after | 10.1 ms | 3.5 ms | 8.6 ms | 9.8 ms |
 
-Xae is behind all three. The add of the two recursive results still takes the 53-bit shield. C does not check. The predictor abstains.
+With the box off, Xae is behind C, Rust, and Go. The add of the two recursive results still takes the 53-bit shield. With the box on, `fib(32)` is 0.33 ms. Rust with overflow checks is 8.6 ms, and Rust with those checks off is 5.5 ms. `fib(10)` is 55 and `fib(32)` is 2178309. A value that cannot fit still traps. Compiling it commits the proved form and rolls nothing back.

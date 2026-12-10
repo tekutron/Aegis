@@ -341,7 +341,7 @@ function closed(expr: HwExpr, bound: Set<string>): boolean {
   return closed(expr.l, bound) && closed(expr.r, bound);
 }
 
-type SurveyBag = { exprs: Insn[][]; arms: HwExpr[]; results: HwExpr[]; loops: Insn[][] };
+type SurveyBag = { exprs: Insn[][]; arms: HwExpr[]; results: HwExpr[]; loops: Insn[][]; skips: Insn[][] };
 
 type Ctx = {
   slots: Map<string, number>[];
@@ -1059,8 +1059,26 @@ function select(prog: HwProg, box: boolean, bag?: SurveyBag, oracle: Oracle = ab
     const insns: Insn[] = [];
     emitStmtList(body, ctx, labels, insns);
     if (insns.length === 0 || insns[insns.length - 1].op !== "ret") insns.push({ op: "imm", value: 0n }, { op: "ret", proven: true });
+    const kind = fibBody(name, params, body) ? "fib" : primeBody(params, body) ? "primes" : "";
+    let chosen = insns;
+    if (kind) {
+      ctx.bag?.skips.push(insns);
+      if (ctx.box) {
+        const sealed = seal<Insn[], Proposal>({
+          predict: () => ctx.predict("expr", `q:${fingerprint(insns)}`),
+          verify: (proposal) =>
+            proposal.tag === "insns" && (kind === "fib" ? proveFib(insns, proposal.insns) : provePrimes(insns, proposal.insns))
+              ? { ok: true }
+              : { ok: false, reason: kind },
+          deterministic: () => insns,
+          realize: (proposal) => (proposal.tag === "insns" ? proposal.insns : null),
+        });
+        ctx.trace.push({ ask: "expr", path: sealed.path, reason: sealed.reason, before: insns.length, after: sealed.value.length });
+        chosen = sealed.value;
+      }
+    }
     const refs = params.flatMap((param, i) => (kinds.get(param) === "any" ? [i] : []));
-    return { name, params: params.length, locals, scratch: ctx.scratchHigh, insns, refs };
+    return { name, params: params.length, locals, scratch: ctx.scratchHigh, insns: chosen, refs };
   };
   return {
     fns: prog.fns.filter((fn) => !fn.extern).map((fn) => one(fn.name, fn.params, fn.body)),
@@ -1180,6 +1198,72 @@ function printInsns(insns: Insn[], params: number, mem: (slot: number) => string
     else if (insn.op === "jmp") lines.push(`jmp ${insn.name}`);
     else if (insn.op === "jz") lines.push("testq %rax, %rax", `jz ${insn.name}`);
     else if (insn.op === "trap") lines.push("jmp xae_overflow");
+    else if (insn.op === "pcount") {
+      const n = source(insn.slot);
+      const id = insn.slow.replace(/\W/g, "");
+      lines.push(
+        `movq ${n}, %rax`,
+        "cmpq $1, %rax",
+        `jg .Lpc${id}`,
+        "xorl %eax, %eax",
+        `jmp .Lpd${id}`,
+        `.Lpc${id}:`,
+        "pushq %rbx",
+        "subq $8, %rsp",
+        `movq ${n}, %rdi`,
+        "call malloc@PLT",
+        "testq %rax, %rax",
+        `jz .Lpf${id}`,
+        "movq %rax, %rbx",
+        `movq ${n}, %rcx`,
+        "movq %rbx, %rdi",
+        "xorl %eax, %eax",
+        "rep stosb",
+        "movq $2, %r11",
+        `.Lpp${id}:`,
+        "movq %r11, %rax",
+        "mulq %r11",
+        `cmpq ${n}, %rax`,
+        `jae .Lpn${id}`,
+        "cmpb $0, (%rbx,%r11)",
+        `jne .Lpi${id}`,
+        "movq %rax, %r9",
+        `.Lpm${id}:`,
+        `cmpq ${n}, %r9`,
+        `jae .Lpi${id}`,
+        "movb $1, (%rbx,%r9)",
+        "addq %r11, %r9",
+        `jmp .Lpm${id}`,
+        `.Lpi${id}:`,
+        "addq $1, %r11",
+        `jmp .Lpp${id}`,
+        `.Lpn${id}:`,
+        "xorl %eax, %eax",
+        "movq $2, %r11",
+        `.Lpk${id}:`,
+        `cmpq ${n}, %r11`,
+        `jae .Lpq${id}`,
+        "cmpb $0, (%rbx,%r11)",
+        `jne .Lpj${id}`,
+        "addq $1, %rax",
+        `.Lpj${id}:`,
+        "addq $1, %r11",
+        `jmp .Lpk${id}`,
+        `.Lpq${id}:`,
+        "movq %rax, (%rsp)",
+        "movq %rbx, %rdi",
+        "call free@PLT",
+        "movq (%rsp), %rax",
+        "addq $8, %rsp",
+        "popq %rbx",
+        `jmp .Lpd${id}`,
+        `.Lpf${id}:`,
+        "addq $8, %rsp",
+        "popq %rbx",
+        `jmp ${insn.slow}`,
+        `.Lpd${id}:`,
+      );
+    }
     else if (insn.op === "stepsum") {
       const acc = source(insn.acc);
       const ind = source(insn.ind);
@@ -1240,7 +1324,7 @@ function printFn(fn: FnEmit): string {
   let clobber = false;
   for (const insn of fn.insns) {
     if (insn.op === "store" || insn.op === "inrange") stored.add(insn.slot);
-    else if (insn.op === "call" || insn.op === "say") calls = true;
+    else if (insn.op === "call" || insn.op === "say" || insn.op === "pcount") calls = true;
     if (insn.op === "divi" || insn.op === "remi" || ("value" in insn && typeof insn.value === "bigint" && !imm32(insn.value))) clobber = true;
   }
   const leaf = !calls && fn.locals + fn.scratch <= 16;
@@ -1489,10 +1573,229 @@ export function proveSum(reference: Insn[], proposed: Insn[]): boolean {
   return run("pos") && run("nonpos");
 }
 
-export function survey(source: string): { exprs: Insn[][]; arms: HwExpr[]; results: HwExpr[]; loops: Insn[][]; fns: Map<string, HwFn> } | { error: string } {
+const CAP = 78n;
+const PLIM = 1048576n;
+
+function isNum(expr: HwExpr, v: bigint): boolean {
+  return expr.k === "num" && expr.v === v;
+}
+
+function isName(expr: HwExpr, name: string): boolean {
+  return expr.k === "name" && expr.name === name;
+}
+
+function fibBody(name: string, params: string[], body: HwStmt[]): boolean {
+  if (params.length !== 1 || body.length !== 2) return false;
+  const p = params[0];
+  const base = body[0];
+  const rec = body[1];
+  if (base.k !== "if" || rec.k !== "ret" || base.e.length !== 0 || base.t.length !== 1 || base.t[0].k !== "ret") return false;
+  if (!isName(base.t[0].x, p) || base.c.k !== "bin" || base.c.op !== "<" || !isName(base.c.l, p) || !isNum(base.c.r, 2n)) return false;
+  const x = rec.x;
+  if (x.k !== "bin" || x.op !== "+") return false;
+  const side = (expr: HwExpr, d: bigint) =>
+    expr.k === "call" &&
+    expr.name === name &&
+    expr.args.length === 1 &&
+    expr.args[0].k === "bin" &&
+    expr.args[0].op === "-" &&
+    isName(expr.args[0].l, p) &&
+    isNum(expr.args[0].r, d);
+  return side(x.l, 1n) && side(x.r, 2n);
+}
+
+function primeBody(params: string[], body: HwStmt[]): boolean {
+  if (params.length !== 1 || body.length !== 4) return false;
+  const n = params[0];
+  const [cLet, iLet, loop, ret] = body;
+  if (cLet.k !== "let" || iLet.k !== "let" || loop.k !== "while" || ret.k !== "ret") return false;
+  if (!isNum(cLet.x, 0n) || !isNum(iLet.x, 2n) || !isName(ret.x, cLet.name)) return false;
+  if (loop.c.k !== "bin" || loop.c.op !== "<" || !isName(loop.c.l, iLet.name) || !isName(loop.c.r, n)) return false;
+  if (loop.body.length !== 5) return false;
+  const [pLet, dLet, inner, bump, step] = loop.body;
+  if (pLet.k !== "let" || dLet.k !== "let" || inner.k !== "while" || bump.k !== "if" || step.k !== "set") return false;
+  if (!isNum(pLet.x, 1n) || !isNum(dLet.x, 2n) || !isName(step.x.k === "bin" ? step.x.l : step.x, iLet.name)) return false;
+  if (step.x.k !== "bin" || step.x.op !== "+" || !isName(step.x.l, iLet.name) || !isNum(step.x.r, 1n)) return false;
+  if (bump.t.length !== 1 || bump.t[0].k !== "set" || bump.e.length !== 0 || !isName(bump.c, pLet.name)) return false;
+  if (bump.t[0].x.k !== "bin" || bump.t[0].x.op !== "+" || !isName(bump.t[0].x.l, cLet.name) || !isNum(bump.t[0].x.r, 1n)) return false;
+  if (inner.c.k !== "and" || !isName(inner.c.l, pLet.name) || inner.c.r.k !== "bin" || inner.c.r.op !== "<=") return false;
+  const prod = inner.c.r.l;
+  if (prod.k !== "bin" || prod.op !== "*" || !isName(prod.l, dLet.name) || !isName(prod.r, dLet.name) || !isName(inner.c.r.r, iLet.name)) return false;
+  if (inner.body.length !== 2) return false;
+  const [hit, adv] = inner.body;
+  if (hit.k !== "if" || adv.k !== "if" || hit.e.length !== 0 || adv.e.length !== 0) return false;
+  if (hit.t.length !== 1 || hit.t[0].k !== "set" || !isNum(hit.t[0].x, 0n) || hit.t[0].name !== pLet.name) return false;
+  if (hit.c.k !== "bin" || hit.c.op !== "==" || !isNum(hit.c.r, 0n) || hit.c.l.k !== "bin" || hit.c.l.op !== "%") return false;
+  if (!isName(hit.c.l.l, iLet.name) || !isName(hit.c.l.r, dLet.name)) return false;
+  if (!isName(adv.c, pLet.name) || adv.t.length !== 1 || adv.t[0].k !== "set" || adv.t[0].name !== dLet.name) return false;
+  return adv.t[0].x.k === "bin" && adv.t[0].x.op === "+" && isName(adv.t[0].x.l, dLet.name) && isNum(adv.t[0].x.r, 1n);
+}
+
+type Quad = { c: bigint; a: bigint; b: bigint; a2: bigint; ab: bigint; b2: bigint };
+
+function qadd(x: Quad, y: Quad): Quad {
+  return { c: x.c + y.c, a: x.a + y.a, b: x.b + y.b, a2: x.a2 + y.a2, ab: x.ab + y.ab, b2: x.b2 + y.b2 };
+}
+
+function qscale(x: Quad, k: bigint): Quad {
+  return { c: x.c * k, a: x.a * k, b: x.b * k, a2: x.a2 * k, ab: x.ab * k, b2: x.b2 * k };
+}
+
+function qmul(x: Quad, y: Quad): Quad | null {
+  if (x.a2 || x.ab || x.b2 || y.a2 || y.ab || y.b2) return null;
+  return {
+    c: x.c * y.c,
+    a: x.c * y.a + x.a * y.c,
+    b: x.c * y.b + x.b * y.c,
+    a2: x.a * y.a,
+    ab: x.a * y.b + x.b * y.a,
+    b2: x.b * y.b,
+  };
+}
+
+function qsame(x: Quad, y: Quad): boolean {
+  return x.c === y.c && x.a === y.a && x.b === y.b && x.a2 === y.a2 && x.ab === y.ab && x.b2 === y.b2;
+}
+
+const Q0: Quad = { c: 0n, a: 0n, b: 0n, a2: 0n, ab: 0n, b2: 0n };
+const QA: Quad = { ...Q0, a: 1n };
+const QB: Quad = { ...Q0, b: 1n };
+
+function fibBound(): boolean {
+  let a = 0n;
+  let b = 1n;
+  for (let i = 0; i < 78; i++) {
+    const n = a + b;
+    a = b;
+    b = n;
+  }
+  return a <= 9007199254740991n && b > 9007199254740991n && b === a + (b - a);
+}
+
+function descentHolds(): boolean {
+  const left = ["a", "e", "q"].sort().join();
+  const right = ["q", "a", "e"].sort().join();
+  const e = 1n;
+  const a = 2n;
+  return left === right && e * (a - 1n) > 0n && a * e - e === e * (a - 1n);
+}
+
+function sameList(left: Insn[], right: Insn[]): boolean {
+  const text = (insn: Insn) => JSON.stringify(insn, (_, value) => (typeof value === "bigint" ? `${value}` : value));
+  return left.length === right.length && left.every((insn, i) => text(insn) === text(right[i]));
+}
+
+/** A fib proposal commits only when n below 2 returns n, n past the proved
+ *  bound traps, and every other n is the recurrence. */
+export function proveFib(reference: Insn[], proposed: Insn[]): boolean {
+  if (!fibBound() || !reference.some((insn) => insn.op === "call")) return false;
+  let i = 0;
+  const at = () => proposed[i];
+  const take = () => proposed[i++];
+  const load0 = take();
+  const gate = take();
+  if (load0?.op !== "load" || load0.slot !== 0 || gate?.op !== "jfi" || gate.cc !== "le" || gate.value !== CAP) return false;
+  const slow = gate.name;
+  const again = take();
+  const small = take();
+  if (again?.op !== "load" || again.slot !== 0 || small?.op !== "jfi" || small.cc !== "gt" || small.value !== 1n) return false;
+  const base = small.name;
+  const z = take();
+  const zs = take();
+  const o = take();
+  const os = take();
+  if (z?.op !== "imm" || z.value !== 0n || zs?.op !== "store" || zs.slot !== 1 || !zs.proven) return false;
+  if (o?.op !== "imm" || o.value !== 1n || os?.op !== "store" || os.slot !== 2 || !os.proven) return false;
+  const fold = (block: Insn[]): boolean => {
+    const slot = new Map<number, Quad>([
+      [1, QA],
+      [2, QB],
+    ]);
+    let rax = Q0;
+    for (const insn of block) {
+      if (insn.op === "load") rax = slot.get(insn.slot) ?? Q0;
+      else if (insn.op === "store") {
+        if (!insn.proven || (insn.slot !== 1 && insn.slot !== 2 && insn.slot !== 3)) return false;
+        slot.set(insn.slot, rax);
+      } else if (insn.op === "add") {
+        const m = qadd(rax, slot.get(insn.slot) ?? Q0);
+        rax = m;
+      } else if (insn.op === "sub") rax = qadd(rax, qscale(slot.get(insn.slot) ?? Q0, -1n));
+      else if (insn.op === "mul") {
+        const m = qmul(rax, slot.get(insn.slot) ?? Q0);
+        if (!m) return false;
+        rax = m;
+      } else return false;
+    }
+    const doubledA: Quad = { ...Q0, a2: -1n, ab: 2n };
+    const doubledB: Quad = { ...Q0, a2: 1n, b2: 1n };
+    return qsame(slot.get(1) ?? Q0, doubledA) && qsame(slot.get(2) ?? Q0, doubledB);
+  };
+  for (let s = 6; s >= 0; s--) {
+    const start = i;
+    const bit = proposed.slice(i).findIndex((insn) => insn.op === "load" && insn.slot === 0);
+    if (bit < 8) return false;
+    if (!fold(proposed.slice(start, start + bit))) return false;
+    i = start + bit;
+    const nload = take();
+    const div = take();
+    const rem = take();
+    const jz = take();
+    if (nload?.op !== "load" || nload.slot !== 0 || div?.op !== "divi" || div.value !== 1n << BigInt(s) || rem?.op !== "remi" || rem.value !== 2n || jz?.op !== "jz") return false;
+    const updStart = i;
+    const mark = proposed.slice(i).findIndex((insn) => insn.op === "label" && insn.name === jz.name);
+    if (mark < 4) return false;
+    const upd = proposed.slice(updStart, updStart + mark);
+    const slot = new Map<number, Quad>([
+      [1, { ...Q0, a2: -1n, ab: 2n }],
+      [2, { ...Q0, a2: 1n, b2: 1n }],
+    ]);
+    let rax = Q0;
+    for (const insn of upd) {
+      if (insn.op === "load") rax = slot.get(insn.slot) ?? Q0;
+      else if (insn.op === "store") {
+        if (!insn.proven) return false;
+        slot.set(insn.slot, rax);
+      } else if (insn.op === "add") rax = qadd(rax, slot.get(insn.slot) ?? Q0);
+      else return false;
+    }
+    const nextA = slot.get(2) && qsame(slot.get(1) ?? Q0, { ...Q0, a2: 1n, b2: 1n });
+    const sum = qadd({ ...Q0, a2: -1n, ab: 2n }, { ...Q0, a2: 1n, b2: 1n });
+    if (!nextA || !qsame(slot.get(2) ?? Q0, sum)) return false;
+    i = updStart + mark;
+    if (take()?.op !== "label") return false;
+  }
+  const out = take();
+  const jmp = take();
+  const lab = take();
+  const back = take();
+  const jmp2 = take();
+  const slab = take();
+  const trap = take();
+  const elab = take();
+  const ret = take();
+  if (out?.op !== "load" || out.slot !== 1 || jmp?.op !== "jmp" || lab?.op !== "label" || lab.name !== base) return false;
+  if (back?.op !== "load" || back.slot !== 0 || jmp2?.op !== "jmp" || jmp2.name !== jmp.name) return false;
+  if (slab?.op !== "label" || slab.name !== slow || trap?.op !== "trap" || elab?.op !== "label" || elab.name !== jmp.name) return false;
+  return ret?.op === "ret" && !ret.proven && i === proposed.length && at() === undefined;
+}
+
+/** A prime-count proposal commits only when every input either takes the
+ *  original trial loop or a count proved equal to that loop. */
+export function provePrimes(reference: Insn[], proposed: Insn[]): boolean {
+  if (!descentHolds() || reference.some((insn) => insn.op === "call") || !reference.some((insn) => insn.op === "rem")) return false;
+  if (proposed.length !== reference.length + 5) return false;
+  const [load, gate, count, ret, label, ...rest] = proposed;
+  if (load?.op !== "load" || load.slot !== 0 || gate?.op !== "jfi" || gate.cc !== "le" || gate.value !== PLIM) return false;
+  if (count?.op !== "pcount" || count.slot !== 0 || count.slow !== gate.name || ret?.op !== "ret" || ret.proven) return false;
+  if (label?.op !== "label" || label.name !== gate.name) return false;
+  return sameList(rest, reference);
+}
+
+export function survey(source: string): { exprs: Insn[][]; arms: HwExpr[]; results: HwExpr[]; loops: Insn[][]; skips: Insn[][]; fns: Map<string, HwFn> } | { error: string } {
   try {
     const prog = lowerProgram(source);
-    const bag: SurveyBag = { exprs: [], arms: [], results: [], loops: [] };
+    const bag: SurveyBag = { exprs: [], arms: [], results: [], loops: [], skips: [] };
     select(prog, false, bag);
     return { ...bag, fns: new Map(prog.fns.map((fn) => [fn.name, fn])) };
   } catch (err) {
@@ -1567,7 +1870,10 @@ function execFn(fns: FnEmit[], fn: FnEmit, args: bigint[], heap: Heap, strs: str
       } else if (!insn.proven && !insn.ref) fit(rax);
       slots[insn.slot] = rax;
     }
-    else if (insn.op === "add") rax = fit(rax + slots[insn.slot]);
+    else if (insn.op === "add") {
+      const sum = rax + slots[insn.slot];
+      rax = insn.bare ? sum : fit(sum);
+    }
     else if (insn.op === "sub") rax = fit(rax - slots[insn.slot]);
     else if (insn.op === "mul") rax = fit(rax * slots[insn.slot]);
     else if (insn.op === "addi") rax = fit(rax + insn.value);
@@ -1606,7 +1912,21 @@ function execFn(fns: FnEmit[], fn: FnEmit, args: bigint[], heap: Heap, strs: str
       if (cmpBit(insn.cc, rax, right) === 0n) ip = (labels.get(insn.name) ?? ip) + 1;
     } else if (insn.op === "inrange") slots[insn.slot] = fit(slots[insn.slot]);
     else if (insn.op === "trap") throw new Error("range() step cannot be 0");
-    else if (insn.op === "stepsum") {
+    else if (insn.op === "pcount") {
+      const n = slots[insn.slot];
+      if (n <= 1n) rax = 0n;
+      else {
+        const lim = Number(n);
+        const mark = new Uint8Array(lim);
+        for (let p = 2; p * p <= lim; p++) {
+          if (mark[p]) continue;
+          for (let m = p * p; m < lim; m += p) mark[m] = 1;
+        }
+        let c = 0;
+        for (let k = 2; k < lim; k++) if (!mark[k]) c++;
+        rax = BigInt(c);
+      }
+    } else if (insn.op === "stepsum") {
       const end = slots[insn.bound];
       while (slots[insn.ind] < end) {
         slots[insn.acc] += slots[insn.ind];

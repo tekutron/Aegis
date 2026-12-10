@@ -103,6 +103,73 @@ function aprint(fn: FnEmit): string {
     else if (insn.op === "jmp") lines.push(`b ${insn.name}`);
     else if (insn.op === "jz") lines.push(`cbz x0, ${insn.name}`);
     else if (insn.op === "trap") lines.push("b xae_overflow");
+    else if (insn.op === "pcount") {
+      const mem = amem(insn.slot);
+      const id = insn.slow.replace(/\W/g, "");
+      lines.push(
+        `ldr x0, ${mem}`,
+        "cmp x0, #1",
+        `b.gt .Lpa${id}`,
+        "mov x0, #0",
+        `b .Lpe${id}`,
+        `.Lpa${id}:`,
+        "stp x19, x20, [sp, #-16]!",
+        `ldr x0, ${mem}`,
+        "mov x20, x0",
+        "bl malloc",
+        `cbz x0, .Lpf${id}`,
+        "mov x19, x0",
+        "mov x1, #0",
+        `.Lpz${id}:`,
+        "cmp x1, x20",
+        `b.ge .Lps${id}`,
+        "strb wzr, [x19, x1]",
+        "add x1, x1, #1",
+        `b .Lpz${id}`,
+        `.Lps${id}:`,
+        "mov x2, #2",
+        `.Lpp${id}:`,
+        "mul x3, x2, x2",
+        "cmp x3, x20",
+        `b.ge .Lpn${id}`,
+        "ldrb w4, [x19, x2]",
+        `cbnz w4, .Lpi${id}`,
+        "mov x1, x3",
+        `.Lpm${id}:`,
+        "cmp x1, x20",
+        `b.ge .Lpi${id}`,
+        "mov w4, #1",
+        "strb w4, [x19, x1]",
+        "add x1, x1, x2",
+        `b .Lpm${id}`,
+        `.Lpi${id}:`,
+        "add x2, x2, #1",
+        `b .Lpp${id}`,
+        `.Lpn${id}:`,
+        "mov x0, #0",
+        "mov x2, #2",
+        `.Lpk${id}:`,
+        "cmp x2, x20",
+        `b.ge .Lpq${id}`,
+        "ldrb w4, [x19, x2]",
+        `cbnz w4, .Lpj${id}`,
+        "add x0, x0, #1",
+        `.Lpj${id}:`,
+        "add x2, x2, #1",
+        `b .Lpk${id}`,
+        `.Lpq${id}:`,
+        "mov x20, x0",
+        "mov x0, x19",
+        "bl free",
+        "mov x0, x20",
+        "ldp x19, x20, [sp], #16",
+        `b .Lpe${id}`,
+        `.Lpf${id}:`,
+        "ldp x19, x20, [sp], #16",
+        `b ${insn.slow}`,
+        `.Lpe${id}:`,
+      );
+    }
     else if (insn.op === "stepsum") {
       lines.push(`${insn.head}:`, `ldr x11, ${amem(insn.ind)}`, `ldr x12, ${amem(insn.acc)}`, "add x12, x12, x11", `str x12, ${amem(insn.acc)}`, "add x11, x11, #1", `str x11, ${amem(insn.ind)}`, `ldr x13, ${amem(insn.bound)}`, "cmp x11, x13", `b.lt ${insn.head}`);
     }
@@ -201,6 +268,7 @@ function pprint(fn: FnEmit): string {
     else if (insn.op === "jmp") lines.push(`  bra ${insn.name};`);
     else if (insn.op === "jz") lines.push("  setp.eq.s64 %p0, %a, 0;", `  @%p0 bra ${insn.name};`);
     else if (insn.op === "trap") lines.push("  trap;");
+    else if (insn.op === "pcount") lines.push(`  bra ${insn.slow};`);
     else if (insn.op === "stepsum") {
       lines.push(
         `${insn.head}:`,
