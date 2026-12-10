@@ -1,0 +1,195 @@
+// The auditable half of the hardware boundary. A predictor may fill a scratch
+// proposal. This file checks it, or throws it away. It never asks how the
+// proposal was chosen.
+
+export type Cmp = "lt" | "le" | "gt" | "ge" | "eq" | "ne";
+
+export type Insn =
+  | { op: "imm"; value: bigint }
+  | { op: "load"; slot: number }
+  | { op: "store"; slot: number }
+  | { op: "add"; slot: number }
+  | { op: "sub"; slot: number }
+  | { op: "mul"; slot: number }
+  | { op: "addi"; value: bigint }
+  | { op: "subi"; value: bigint }
+  | { op: "muli"; value: bigint }
+  | { op: "neg" }
+  | { op: "cmp"; cc: Cmp; slot: number }
+  | { op: "cmpi"; cc: Cmp; value: bigint }
+  | { op: "arg"; i: number }
+  | { op: "call"; name: string; n: number }
+  | { op: "say" }
+  | { op: "ret" }
+  | { op: "label"; name: string }
+  | { op: "jmp"; name: string }
+  | { op: "jz"; name: string };
+
+export type Proposal =
+  | { tag: "insns"; insns: Insn[] }
+  | { tag: "result"; value: bigint }
+  | { tag: "arm"; take: 0 | 1 };
+
+export type Verdict = { ok: true } | { ok: false; reason: string };
+
+export type SealPath = "committed" | "rolled-back" | "deterministic";
+
+const SLOTS = 64;
+
+type Sym = { terms: Map<string, bigint>; c: bigint };
+
+type Sim = { rax: Sym; effects: string[] };
+
+function sym(c: bigint, terms?: Iterable<[string, bigint]>): Sym {
+  const t = new Map<string, bigint>();
+  if (terms) for (const [k, v] of terms) if (v !== 0n) t.set(k, v);
+  return { terms: t, c };
+}
+
+function canon(s: Sym): string {
+  const keys = [...s.terms.keys()].sort();
+  return keys.map((k) => `${k}*${s.terms.get(k)}`).join("+") + `#${s.c}`;
+}
+
+function addSym(a: Sym, b: Sym): Sym {
+  const t = new Map(a.terms);
+  for (const [k, v] of b.terms) {
+    const n = (t.get(k) ?? 0n) + v;
+    if (n === 0n) t.delete(k);
+    else t.set(k, n);
+  }
+  return { terms: t, c: a.c + b.c };
+}
+
+function scale(a: Sym, k: bigint): Sym {
+  if (k === 0n) return sym(0n);
+  const t = new Map<string, bigint>();
+  for (const [name, v] of a.terms) t.set(name, v * k);
+  return { terms: t, c: a.c * k };
+}
+
+function mulSym(a: Sym, b: Sym): Sym | null {
+  if (a.terms.size === 0) return scale(b, a.c);
+  if (b.terms.size === 0) return scale(a, b.c);
+  return null;
+}
+
+function negSym(a: Sym): Sym {
+  return scale(a, -1n);
+}
+
+function cmpConst(cc: Cmp, left: bigint, right: bigint): boolean {
+  if (cc === "lt") return left < right;
+  if (cc === "le") return left <= right;
+  if (cc === "gt") return left > right;
+  if (cc === "ge") return left >= right;
+  if (cc === "eq") return left === right;
+  return left !== right;
+}
+
+function cmpSym(cc: Cmp, left: Sym, right: Sym): Sym {
+  if (left.terms.size === 0 && right.terms.size === 0) return sym(cmpConst(cc, left.c, right.c) ? 1n : 0n);
+  return sym(0n, [[`${cc}:${canon(left)}:${canon(right)}`, 1n]]);
+}
+
+function simulate(insns: Insn[]): Sim | null {
+  const slots: Sym[] = [];
+  for (let i = 0; i < SLOTS; i++) slots.push(sym(0n, [[`s${i}`, 1n]]));
+  let rax = sym(0n, [["in", 1n]]);
+  const args: (Sym | null)[] = [];
+  const effects: string[] = [];
+  let calls = 0;
+  for (const insn of insns) {
+    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz") return null;
+    if (insn.op === "imm") rax = sym(insn.value);
+    else if (insn.op === "load") {
+      if (insn.slot < 0 || insn.slot >= SLOTS) return null;
+      rax = slots[insn.slot];
+    } else if (insn.op === "store") {
+      if (insn.slot < 0 || insn.slot >= SLOTS) return null;
+      slots[insn.slot] = rax;
+    } else if (insn.op === "addi") rax = addSym(rax, sym(insn.value));
+    else if (insn.op === "subi") rax = addSym(rax, sym(-insn.value));
+    else if (insn.op === "muli") {
+      const m = mulSym(rax, sym(insn.value));
+      if (!m) return null;
+      rax = m;
+    } else if (insn.op === "add" || insn.op === "sub" || insn.op === "mul" || insn.op === "cmp") {
+      if (insn.slot < 0 || insn.slot >= SLOTS) return null;
+      const other = slots[insn.slot];
+      if (insn.op === "add") rax = addSym(rax, other);
+      else if (insn.op === "sub") rax = addSym(rax, negSym(other));
+      else if (insn.op === "mul") {
+        const m = mulSym(rax, other);
+        if (!m) return null;
+        rax = m;
+      } else rax = cmpSym(insn.cc, rax, other);
+    } else if (insn.op === "neg") rax = negSym(rax);
+    else if (insn.op === "cmpi") rax = cmpSym(insn.cc, rax, sym(insn.value));
+    else if (insn.op === "arg") args[insn.i] = rax;
+    else if (insn.op === "call") {
+      const bits = [`call ${insn.name}`];
+      for (let i = 0; i < insn.n; i++) {
+        if (!args[i]) return null;
+        bits.push(canon(args[i] as Sym));
+      }
+      effects.push(bits.join(" "));
+      rax = sym(0n, [[`c${calls}`, 1n]]);
+      calls += 1;
+    } else if (insn.op === "say") effects.push(`say ${canon(rax)}`);
+    else if (insn.op === "ret") {
+      effects.push(`ret ${canon(rax)}`);
+      return { rax, effects };
+    }
+  }
+  return { rax, effects };
+}
+
+function sameInsn(a: Insn, b: Insn): boolean {
+  return JSON.stringify(a, replacer) === JSON.stringify(b, replacer);
+}
+
+function replacer(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? `${value}n` : value;
+}
+
+/** Accept a replacement instruction sequence only when it denotes the same
+ *  result and the same calls and prints as the reference sequence. A sequence
+ *  with branches is accepted only when it is identical to the reference,
+ *  because this checker does not prove across jumps. */
+export function verifyInsns(reference: Insn[], proposed: Insn[]): Verdict {
+  if (reference.length === proposed.length && reference.every((insn, i) => sameInsn(insn, proposed[i]))) return { ok: true };
+  const left = simulate(reference);
+  const right = simulate(proposed);
+  if (!left || !right) return { ok: false, reason: "not proven" };
+  if (canon(left.rax) !== canon(right.rax)) return { ok: false, reason: "result differs" };
+  if (left.effects.join("|") !== right.effects.join("|")) return { ok: false, reason: "effects differ" };
+  return { ok: true };
+}
+
+export function fingerprint(data: unknown): string {
+  const text = JSON.stringify(data, replacer);
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= BigInt(text.charCodeAt(i));
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash.toString(16);
+}
+
+/** Run a proposal only after it passes `verify`. Otherwise the scratch value
+ *  is dropped and `deterministic` is what the caller receives. */
+export function seal<T, P>(opts: {
+  predict: () => P | null;
+  verify: (proposal: P) => Verdict;
+  deterministic: () => T;
+  realize: (proposal: P) => T | null;
+}): { value: T; path: SealPath; reason?: string } {
+  const scratch = opts.predict();
+  if (scratch == null) return { value: opts.deterministic(), path: "deterministic" };
+  const verdict = opts.verify(scratch);
+  if (!verdict.ok) return { value: opts.deterministic(), path: "rolled-back", reason: verdict.reason };
+  const committed = opts.realize(scratch);
+  if (committed == null) return { value: opts.deterministic(), path: "rolled-back", reason: "unusable proposal" };
+  return { value: committed, path: "committed" };
+}
