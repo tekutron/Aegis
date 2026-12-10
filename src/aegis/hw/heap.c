@@ -1,0 +1,311 @@
+/* Bump heap for records, vectors, and strings. Integers stay in registers.
+   A reference is a pointer with bit 54 set. A safe integer never has that
+   shape: positives have it clear, negatives sign-extend through it. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define TAG ((int64_t)1 << 54)
+#define STR 1
+#define VEC 2
+#define SEAL 3
+#define SAFE 9007199254740991LL
+
+static unsigned char heap[1 << 20];
+static size_t used;
+
+static void die(const char *msg) {
+  fprintf(stderr, "%s\n", msg);
+  exit(1);
+}
+
+static void *bump(size_t n) {
+  n = (n + 7u) & ~7u;
+  if (used + n > sizeof heap) die("out of memory");
+  void *p = heap + used;
+  used += n;
+  return p;
+}
+
+static int is_ref(int64_t v) { return (v >> 54) == 1; }
+
+static void *raw(int64_t v) { return (void *)(uintptr_t)(v & ~TAG); }
+
+static int64_t tag(void *p) { return (int64_t)(uintptr_t)p | TAG; }
+
+typedef struct {
+  int64_t kind;
+  int64_t n;
+} Head;
+
+static Head *head(int64_t v, int64_t kind) {
+  if (!is_ref(v)) die(kind == STR ? "len() expects text, a list, a vector, or a tensor" : "expected a reference");
+  Head *h = raw(v);
+  if (h->kind != kind) die(kind == STR ? "text index out of range" : kind == VEC ? "vector index out of range" : "'.' expects a seal");
+  return h;
+}
+
+static int64_t *vec_data(Head *h) { return (int64_t *)(h + 1); }
+
+static char *str_data(Head *h) { return (char *)(h + 1); }
+
+typedef struct {
+  const char *name;
+  int64_t value;
+} Field;
+
+static Field *fields(Head *h) { return (Field *)(h + 1); }
+
+static int64_t fit128(__int128 v) {
+  if (v > SAFE || v < -SAFE) die("integer overflow");
+  return (int64_t)v;
+}
+
+static int64_t at(int64_t i, int64_t n, const char *msg) {
+  if (i < 0) i += n;
+  if (i < 0 || i >= n) die(msg);
+  return i;
+}
+
+static void show(int64_t v, int nested, char *out, size_t cap);
+
+static void append(char *out, size_t cap, const char *s) {
+  size_t n = strlen(out);
+  size_t m = strlen(s);
+  if (n + m + 1 > cap) die("out of memory");
+  memcpy(out + n, s, m + 1);
+}
+
+static void show(int64_t v, int nested, char *out, size_t cap) {
+  out[0] = 0;
+  if (!is_ref(v)) {
+    snprintf(out, cap, "%ld", (long)v);
+    return;
+  }
+  Head *h = raw(v);
+  if (h->kind == STR) {
+    if (nested) append(out, cap, "\"");
+    append(out, cap, str_data(h));
+    if (nested) append(out, cap, "\"");
+    return;
+  }
+  if (h->kind == VEC) {
+    append(out, cap, "vec [");
+    int64_t *data = vec_data(h);
+    char num[64];
+    for (int64_t i = 0; i < h->n; i++) {
+      if (i) append(out, cap, ", ");
+      snprintf(num, sizeof num, "%ld", (long)data[i]);
+      append(out, cap, num);
+    }
+    append(out, cap, "]");
+    return;
+  }
+  if (h->kind == SEAL) {
+    append(out, cap, "seal {");
+    Field *fs = fields(h);
+    char nested_buf[1024];
+    for (int64_t i = 0; i < h->n; i++) {
+      if (i) append(out, cap, ", ");
+      append(out, cap, fs[i].name);
+      append(out, cap, ": ");
+      show(fs[i].value, 1, nested_buf, sizeof nested_buf);
+      append(out, cap, nested_buf);
+    }
+    append(out, cap, "}");
+    return;
+  }
+  die("expected a reference");
+}
+
+int64_t xaert_say(int64_t v) {
+  char buf[4096];
+  show(v, 0, buf, sizeof buf);
+  puts(buf);
+  return 0;
+}
+
+int64_t xaert_len(int64_t v) {
+  if (!is_ref(v)) die("len() expects text, a list, a vector, or a tensor");
+  Head *h = raw(v);
+  if (h->kind != STR && h->kind != VEC) die("len() expects text, a list, a vector, or a tensor");
+  return h->n;
+}
+
+int64_t xaert_index(int64_t obj, int64_t i) {
+  if (!is_ref(obj)) die("only text and lists can be indexed");
+  Head *h = raw(obj);
+  if (h->kind == VEC) {
+    int64_t slot = at(i, h->n, "vector index out of range");
+    return vec_data(h)[slot];
+  }
+  if (h->kind == STR) {
+    int64_t slot = at(i, h->n, "text index out of range");
+    Head *one = bump(sizeof(Head) + 2);
+    one->kind = STR;
+    one->n = 1;
+    char *d = str_data(one);
+    d[0] = str_data(h)[slot];
+    d[1] = 0;
+    return tag(one);
+  }
+  if (h->kind == SEAL) die("sealed records use .field, not an index");
+  die("only text and lists can be indexed");
+}
+
+int64_t xaert_set_index(int64_t obj, int64_t i, int64_t value) {
+  Head *h = head(obj, VEC);
+  if (is_ref(value)) die("vector slots hold numbers");
+  int64_t slot = at(i, h->n, "vector index out of range");
+  vec_data(h)[slot] = fit128(value);
+  return 0;
+}
+
+int64_t xaert_vec_new(int64_t n) {
+  if (n < 0 || n > 100000) die("vector is too large");
+  Head *h = bump(sizeof(Head) + (size_t)n * sizeof(int64_t));
+  h->kind = VEC;
+  h->n = n;
+  memset(vec_data(h), 0, (size_t)n * sizeof(int64_t));
+  return tag(h);
+}
+
+int64_t xaert_vec_set(int64_t obj, int64_t i, int64_t value) {
+  Head *h = head(obj, VEC);
+  if (is_ref(value)) die("vec expects numbers");
+  if (i < 0 || i >= h->n) die("vector index out of range");
+  vec_data(h)[i] = fit128(value);
+  return obj;
+}
+
+int64_t xaert_seal_new(int64_t n) {
+  if (n < 0 || n > 256) die("seal is too large");
+  Head *h = bump(sizeof(Head) + (size_t)n * sizeof(Field));
+  h->kind = SEAL;
+  h->n = n;
+  return tag(h);
+}
+
+int64_t xaert_seal_put(int64_t obj, int64_t i, const char *name, int64_t value) {
+  Head *h = head(obj, SEAL);
+  if (i < 0 || i >= h->n) die("no field on this seal");
+  fields(h)[i].name = name;
+  fields(h)[i].value = value;
+  return obj;
+}
+
+int64_t xaert_field(int64_t obj, const char *name) {
+  if (!is_ref(obj) || ((Head *)raw(obj))->kind != SEAL) die("'.' expects a seal");
+  Head *h = raw(obj);
+  Field *fs = fields(h);
+  for (int64_t i = 0; i < h->n; i++) {
+    if (strcmp(fs[i].name, name) == 0) return fs[i].value;
+  }
+  char buf[128];
+  snprintf(buf, sizeof buf, "no field '%s' on this seal", name);
+  die(buf);
+  return 0;
+}
+
+int64_t xaert_set_field(int64_t obj, const char *name, int64_t value) {
+  if (!is_ref(obj) || ((Head *)raw(obj))->kind != SEAL) die("'.' expects a seal");
+  Head *h = raw(obj);
+  Field *fs = fields(h);
+  for (int64_t i = 0; i < h->n; i++) {
+    if (strcmp(fs[i].name, name) == 0) {
+      fs[i].value = value;
+      return 0;
+    }
+  }
+  char buf[160];
+  snprintf(buf, sizeof buf, "can't add '%s' — the seal is closed", name);
+  die(buf);
+  return 0;
+}
+
+static int64_t fresh_str(const char *s, size_t n) {
+  Head *h = bump(sizeof(Head) + n + 1);
+  h->kind = STR;
+  h->n = (int64_t)n;
+  memcpy(str_data(h), s, n);
+  str_data(h)[n] = 0;
+  return tag(h);
+}
+
+int64_t xaert_concat(int64_t a, int64_t b) {
+  char left[2048], right[2048], both[4096];
+  show(a, 0, left, sizeof left);
+  show(b, 0, right, sizeof right);
+  snprintf(both, sizeof both, "%s%s", left, right);
+  return fresh_str(both, strlen(both));
+}
+
+static int64_t vop(int64_t a, int64_t b, int op) {
+  int a_vec = is_ref(a) && ((Head *)raw(a))->kind == VEC;
+  int b_vec = is_ref(b) && ((Head *)raw(b))->kind == VEC;
+  if (a_vec && b_vec) {
+    Head *ha = raw(a);
+    Head *hb = raw(b);
+    if (op == 3) die("divide a vector by a number");
+    if (ha->n != hb->n) die("vector lengths differ");
+    int64_t out = xaert_vec_new(ha->n);
+    Head *ho = raw(out);
+    for (int64_t i = 0; i < ha->n; i++) {
+      int64_t x = vec_data(ha)[i];
+      int64_t y = vec_data(hb)[i];
+      __int128 z = op == 0 ? (__int128)x + y : op == 1 ? (__int128)x - y : (__int128)x * y;
+      vec_data(ho)[i] = fit128(z);
+    }
+    return out;
+  }
+  if (a_vec && !is_ref(b)) {
+    if (op == 3 && b == 0) die("division by zero");
+    Head *ha = raw(a);
+    int64_t out = xaert_vec_new(ha->n);
+    Head *ho = raw(out);
+    for (int64_t i = 0; i < ha->n; i++) {
+      int64_t x = vec_data(ha)[i];
+      __int128 z = op == 0 ? (__int128)x + b : op == 1 ? (__int128)x - b : op == 2 ? (__int128)x * b : x / b;
+      vec_data(ho)[i] = fit128(z);
+    }
+    return out;
+  }
+  if (!is_ref(a) && b_vec && op != 3) {
+    Head *hb = raw(b);
+    int64_t out = xaert_vec_new(hb->n);
+    Head *ho = raw(out);
+    for (int64_t i = 0; i < hb->n; i++) {
+      int64_t y = vec_data(hb)[i];
+      __int128 z = op == 0 ? (__int128)a + y : op == 1 ? (__int128)a - y : (__int128)a * y;
+      vec_data(ho)[i] = fit128(z);
+    }
+    return out;
+  }
+  die(op == 0 ? "can't add those values" : "expects numbers");
+  return 0;
+}
+
+int64_t xaert_vadd(int64_t a, int64_t b) { return vop(a, b, 0); }
+int64_t xaert_vsub(int64_t a, int64_t b) { return vop(a, b, 1); }
+int64_t xaert_vmul(int64_t a, int64_t b) { return vop(a, b, 2); }
+int64_t xaert_vdiv(int64_t a, int64_t b) { return vop(a, b, 3); }
+
+int64_t xaert_eq(int64_t a, int64_t b) {
+  if (!is_ref(a) && !is_ref(b)) return a == b;
+  if (!is_ref(a) || !is_ref(b)) return 0;
+  Head *ha = raw(a);
+  Head *hb = raw(b);
+  if (ha->kind != hb->kind || ha->n != hb->n) return 0;
+  if (ha->kind == STR) return strcmp(str_data(ha), str_data(hb)) == 0;
+  if (ha->kind == VEC) {
+    for (int64_t i = 0; i < ha->n; i++) if (vec_data(ha)[i] != vec_data(hb)[i]) return 0;
+    return 1;
+  }
+  Field *fa = fields(ha);
+  Field *fb = fields(hb);
+  for (int64_t i = 0; i < ha->n; i++) {
+    if (strcmp(fa[i].name, fb[i].name) != 0 || !xaert_eq(fa[i].value, fb[i].value)) return 0;
+  }
+  return 1;
+}
