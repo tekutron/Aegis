@@ -14,7 +14,12 @@ export type Insn =
   | { op: "addi"; value: bigint }
   | { op: "subi"; value: bigint }
   | { op: "muli"; value: bigint }
+  | { op: "divi"; value: bigint }
+  | { op: "remi"; value: bigint }
+  | { op: "div"; slot: number }
+  | { op: "rem"; slot: number }
   | { op: "neg" }
+  | { op: "argslot"; i: number; slot: number }
   | { op: "cmp"; cc: Cmp; slot: number }
   | { op: "cmpi"; cc: Cmp; value: bigint }
   | { op: "arg"; i: number }
@@ -78,6 +83,11 @@ function negSym(a: Sym): Sym {
   return scale(a, -1n);
 }
 
+function divSym(a: Sym, b: Sym, rem: boolean): Sym | null {
+  if (b.terms.size !== 0 || b.c === 0n || a.terms.size !== 0) return null;
+  return sym(rem ? a.c % b.c : a.c / b.c);
+}
+
 function cmpConst(cc: Cmp, left: bigint, right: bigint): boolean {
   if (cc === "lt") return left < right;
   if (cc === "le") return left <= right;
@@ -110,23 +120,28 @@ function simulate(insns: Insn[]): Sim | null {
       slots[insn.slot] = rax;
     } else if (insn.op === "addi") rax = addSym(rax, sym(insn.value));
     else if (insn.op === "subi") rax = addSym(rax, sym(-insn.value));
-    else if (insn.op === "muli") {
-      const m = mulSym(rax, sym(insn.value));
+    else if (insn.op === "muli" || insn.op === "divi" || insn.op === "remi") {
+      const other = sym(insn.value);
+      const m = insn.op === "muli" ? mulSym(rax, other) : divSym(rax, other, insn.op === "remi");
       if (!m) return null;
       rax = m;
-    } else if (insn.op === "add" || insn.op === "sub" || insn.op === "mul" || insn.op === "cmp") {
+    } else if (insn.op === "add" || insn.op === "sub" || insn.op === "mul" || insn.op === "div" || insn.op === "rem" || insn.op === "cmp") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;
       const other = slots[insn.slot];
       if (insn.op === "add") rax = addSym(rax, other);
       else if (insn.op === "sub") rax = addSym(rax, negSym(other));
-      else if (insn.op === "mul") {
-        const m = mulSym(rax, other);
+      else if (insn.op === "mul" || insn.op === "div" || insn.op === "rem") {
+        const m = insn.op === "mul" ? mulSym(rax, other) : divSym(rax, other, insn.op === "rem");
         if (!m) return null;
         rax = m;
       } else rax = cmpSym(insn.cc, rax, other);
     } else if (insn.op === "neg") rax = negSym(rax);
     else if (insn.op === "cmpi") rax = cmpSym(insn.cc, rax, sym(insn.value));
     else if (insn.op === "arg") args[insn.i] = rax;
+    else if (insn.op === "argslot") {
+      if (insn.slot < 0 || insn.slot >= SLOTS) return null;
+      args[insn.i] = slots[insn.slot];
+    }
     else if (insn.op === "call") {
       const bits = [`call ${insn.name}`];
       for (let i = 0; i < insn.n; i++) {
@@ -167,8 +182,25 @@ export function verifyInsns(reference: Insn[], proposed: Insn[]): Verdict {
   return { ok: true };
 }
 
+function encodeInsns(insns: Insn[]): string {
+  let text = "";
+  for (const insn of insns) {
+    text += insn.op;
+    if ("slot" in insn) text += "#" + insn.slot;
+    if ("value" in insn) text += "#" + insn.value.toString();
+    if ("cc" in insn) text += insn.cc;
+    if ("i" in insn) text += "@" + insn.i;
+    if ("n" in insn) text += "n" + insn.n;
+    if ("name" in insn) text += insn.name;
+    text += ";";
+  }
+  return text;
+}
+
 export function fingerprint(data: unknown): string {
-  const text = JSON.stringify(data, replacer);
+  const text = Array.isArray(data) && (data.length === 0 || (typeof data[0] === "object" && data[0] && "op" in data[0]))
+    ? encodeInsns(data as Insn[])
+    : JSON.stringify(data, replacer);
   let hash = 0xcbf29ce484222325n;
   for (let i = 0; i < text.length; i++) {
     hash ^= BigInt(text.charCodeAt(i));

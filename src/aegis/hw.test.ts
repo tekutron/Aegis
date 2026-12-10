@@ -36,6 +36,8 @@ describe("x86-64 box", () => {
     "fn pick(n) {\n  if 1 < 2 { return n + 1 }\n  return n + 100\n}\nsay pick(3)\n",
     "fn f(n) {\n  if n < 0 { return 0 - n }\n  return n + 0\n}\nsay f(0 - 4)\nsay f(2)\n",
     "say 40 + 2\n",
+    "say 20 / 3\nsay 20 % 3\nsay (0 - 7) / 2\n",
+    "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(10)\n",
   ];
 
   it("matches the reference interpreter, and the box only shortens", () => {
@@ -82,11 +84,11 @@ describe("x86-64 box", () => {
   it("refuses programs outside the integer subset", () => {
     const refused = compileMachine("say \"no\"\n");
     assert.equal(refused.ok, false);
-    const loop = compileMachine("while 1 < 2 { say 1 }\n");
-    assert.equal(loop.ok, false);
+    const range = compileMachine("for i in range(3) { say i }\n");
+    assert.equal(range.ok, false);
   });
 
-  it("traps a signed overflow instead of wrapping", () => {
+  it("traps the 53-bit integer shield and division by zero", () => {
     const source = "fn mul(a, b) {\n  return a * b\n}\nsay mul(3037000500, 3037000500)\n";
     assert.deepEqual(reference(source), { error: "integer overflow" });
     const compiled = compileMachine(source, { box: false });
@@ -95,5 +97,48 @@ describe("x86-64 box", () => {
     const ran = execute(compiled.asm);
     assert.equal(ran.status, 1);
     assert.equal(ran.stdout, "");
+    const wide = "fn f(n) {\n  return n + n\n}\nsay f(4503599627370496)\n";
+    assert.deepEqual(reference(wide), { error: "integer overflow" });
+    const wideAsm = compileMachine(wide, { box: false });
+    assert.equal(wideAsm.ok, true);
+    if (wideAsm.ok) assert.equal(execute(wideAsm.asm).status, 1);
+    const zero = compileMachine("say 1 / 0\n", { box: false });
+    assert.equal(zero.ok, true);
+    if (zero.ok) {
+      const divided = execute(zero.asm);
+      assert.equal(divided.status, 1);
+      assert.equal(divided.stdout, "");
+    }
+  });
+
+  it("runs the same integer program on AArch64", () => {
+    const source = "fn add(a, b) {\n  return a + b\n}\nsay add(20, 22)\nsay 20 / 3\n";
+    const compiled = compileMachine(source, { target: "arm64" });
+    assert.equal(compiled.ok, true);
+    if (!compiled.ok) return;
+    const dir = mkdtempSync(join(tmpdir(), "xae-arm-"));
+    const file = join(dir, "prog.s");
+    writeFileSync(file, compiled.asm);
+    const bin = join(dir, "prog");
+    execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, file], { stdio: "pipe" });
+    const ran = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(linesOf(ran.stdout ?? ""), ["42", "6"]);
+  });
+
+  it("emits a PTX function through the same box", () => {
+    const compiled = compileMachine("fn add(a, b) {\n  return a + b\n}\n", { target: "ptx" });
+    assert.equal(compiled.ok, true);
+    if (!compiled.ok) return;
+    assert.match(compiled.asm, /add\.s64/);
+    assert.match(compiled.asm, /trap;/);
+    const liar = compileMachine("fn add(a, b) {\n  return a + b\n}\n", {
+      target: "ptx",
+      predict: () => ({ tag: "result", value: 1n }),
+    });
+    assert.equal(liar.ok, true);
+    if (!liar.ok) return;
+    assert.match(liar.asm, /add\.s64/);
+    assert.ok(liar.trace.some((row) => row.path === "rolled-back"));
   });
 });
