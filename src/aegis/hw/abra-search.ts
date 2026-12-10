@@ -1,0 +1,191 @@
+// Build step. Writes abra.seal.json. The running backend does not call this file.
+
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { fingerprint, verifyInsns, type Insn, type Proposal } from "./box.ts";
+import { checkArm, checkResult, survey } from "./machine.ts";
+
+type Row = { tag: "insns"; insns: Insn[] } | { tag: "result"; value: string } | { tag: "arm"; take: 0 | 1 };
+
+function rng(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function program(rand: () => number, i: number): string {
+  const name = `f${i}`;
+  const kind = rand();
+  if (kind < 0.25) return `fn ${name}(n) {\n  return n + 0\n}\nsay ${name}(${Math.floor(rand() * 20)})\n`;
+  if (kind < 0.4) return `fn ${name}(n) {\n  return n * 1\n}\nsay ${name}(${Math.floor(rand() * 12)})\n`;
+  if (kind < 0.55) return `fn ${name}(n) {\n  return n - 0\n}\nsay ${name}(${Math.floor(rand() * 15)})\n`;
+  if (kind < 0.7) {
+    const a = Math.floor(rand() * 9);
+    const b = Math.floor(rand() * 9);
+    const op = ["+", "-", "*"][Math.floor(rand() * 3)];
+    return `say ${a} ${op} ${b}\n`;
+  }
+  if (kind < 0.85) {
+    const left = Math.floor(rand() * 6);
+    const right = Math.floor(rand() * 6);
+    const op = ["<", ">", "=="][Math.floor(rand() * 3)];
+    const n = Math.floor(rand() * 10);
+    return `fn ${name}(n) {\n  if ${left} ${op} ${right} { return n + 1 }\n  return n + 5\n}\nsay ${name}(${n})\n`;
+  }
+  const x = Math.floor(rand() * 8) + 1;
+  return `fn ${name}(n) {\n  if n < 0 { return 0 - n }\n  return n\n}\nsay ${name}(${x})\nsay ${name}(0 - ${x})\n`;
+}
+
+function deletions(insns: Insn[]): Insn[][] {
+  const out: Insn[][] = [];
+  if (insns.length <= 12) {
+    const total = 1 << insns.length;
+    for (let mask = 1; mask < total - 1; mask++) {
+      const picked: Insn[] = [];
+      for (let i = 0; i < insns.length; i++) if (mask & (1 << i)) picked.push(insns[i]);
+      out.push(picked);
+    }
+    return out;
+  }
+  for (let i = 0; i < insns.length; i++) out.push(insns.filter((_, j) => j !== i));
+  return out;
+}
+
+function immediates(insns: Insn[]): bigint[] {
+  const found: bigint[] = [];
+  for (const insn of insns) if ("value" in insn && typeof insn.value === "bigint" && !found.includes(insn.value)) found.push(insn.value);
+  return found;
+}
+
+function guessed(imms: bigint[]): bigint[] {
+  const found = new Set(imms.map((v) => v.toString()));
+  const radix = imms.length + 5;
+  if (imms.length === 0 || radix > 9) return [...found].map(BigInt);
+  const prog: number[] = [];
+  const run = () => {
+    const stack: bigint[] = [];
+    for (const gene of prog) {
+      const op = gene % radix;
+      if (op < imms.length) stack.push(imms[op]);
+      else if (op === imms.length) {
+        if (stack.length < 2) return;
+        const b = stack.pop() as bigint;
+        const a = stack.pop() as bigint;
+        stack.push(a + b);
+      } else if (op === imms.length + 1) {
+        if (stack.length < 2) return;
+        const b = stack.pop() as bigint;
+        const a = stack.pop() as bigint;
+        stack.push(a - b);
+      } else if (op === imms.length + 2) {
+        if (stack.length < 2) return;
+        const b = stack.pop() as bigint;
+        const a = stack.pop() as bigint;
+        stack.push(a * b);
+      } else if (op === imms.length + 3) {
+        if (stack.length < 1) return;
+        stack.push(-(stack.pop() as bigint));
+      } else if (stack.length) found.add(stack[stack.length - 1].toString());
+    }
+  };
+  const walk = (depth: number) => {
+    run();
+    if (depth === 4 || found.size > 48) return;
+    for (let gene = 0; gene < radix; gene++) {
+      prog.push(gene);
+      walk(depth + 1);
+      prog.pop();
+    }
+  };
+  walk(0);
+  return [...found].map(BigInt);
+}
+
+function pack(proposal: Proposal): Row {
+  if (proposal.tag === "result") return { tag: "result", value: proposal.value.toString() };
+  if (proposal.tag === "arm") return proposal;
+  return {
+    tag: "insns",
+    insns: proposal.insns.map((insn) => ("value" in insn && typeof insn.value === "bigint" ? { ...insn, value: insn.value.toString() } : insn)) as Insn[],
+  };
+}
+
+const rows = new Map<string, Row>();
+
+function keep(kind: string, key: string, proposal: Proposal) {
+  const prev = rows.get(`${kind}:${key}`);
+  if (proposal.tag === "insns" && prev?.tag === "insns" && prev.insns.length <= proposal.insns.length) return;
+  rows.set(`${kind}:${key}`, pack(proposal));
+}
+
+const rand = rng(0x5ea1);
+const sources: string[] = [];
+for (let i = 0; i < 40; i++) sources.push(program(rand, i));
+for (let a = 0; a <= 6; a++) {
+  for (let b = 0; b <= 6; b++) {
+    for (const op of ["+", "-", "*"]) sources.push(`say ${a} ${op} ${b}\n`);
+    for (const [op, tag] of [["<", "lt"], [">", "gt"], ["==", "eq"]] as const) {
+      sources.push(`fn g${a}_${b}_${tag}(n) {\n  if ${a} ${op} ${b} { return n + 1 }\n  return n + 5\n}\nsay g${a}_${b}_${tag}(3)\n`);
+    }
+  }
+}
+
+for (const source of sources) {
+  const seen = survey(source);
+  if ("error" in seen) continue;
+  for (const insns of seen.exprs) {
+    if (insns.length < 2) continue;
+    const key = fingerprint(insns);
+    let best: Insn[] | null = null;
+    for (const candidate of deletions(insns)) {
+      const verdict = verifyInsns(insns, candidate);
+      if (!verdict.ok) continue;
+      if (!best || candidate.length < best.length) best = candidate;
+    }
+    for (const value of guessed(immediates(insns))) {
+      const candidate: Insn[] = [{ op: "imm", value }];
+      if (!verifyInsns(insns, candidate).ok) continue;
+      if (!best || candidate.length < best.length) best = candidate;
+    }
+    if (best && best.length < insns.length) keep("expr", key, { tag: "insns", insns: best });
+  }
+  for (const cond of seen.arms) {
+    for (const take of [0, 1] as const) {
+      if (!checkArm(cond, seen.fns, take)) continue;
+      keep("arm", fingerprint(cond), { tag: "arm", take });
+    }
+  }
+}
+
+for (const source of sources) {
+  const seen = survey(source);
+  if ("error" in seen) continue;
+  for (const expr of seen.results) {
+    const key = fingerprint(expr);
+    const pool = new Set<string>();
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== "object") return;
+      const rec = node as { k?: string; v?: bigint; x?: unknown; l?: unknown; r?: unknown; args?: unknown[] };
+      if (rec.k === "num" && typeof rec.v === "bigint") pool.add(rec.v.toString());
+      walk(rec.x);
+      walk(rec.l);
+      walk(rec.r);
+      rec.args?.forEach(walk);
+    };
+    walk(expr);
+    for (const value of guessed([...pool].map(BigInt))) {
+      if (!checkResult(expr, seen.fns, value)) continue;
+      keep("result", key, { tag: "result", value });
+      break;
+    }
+  }
+}
+
+const file = join(dirname(fileURLToPath(import.meta.url)), "abra.seal.json");
+writeFileSync(file, JSON.stringify({ r: [...rows.entries()] }));
+console.log(`sealed ${rows.size} rows -> ${file}`);
