@@ -19,7 +19,7 @@ There is no path from a rejected proposal to the output. A bad prediction cannot
 
 The checker is the auditable part. It is `verifyInsns` plus two comparisons in the backend.
 
-- An instruction sequence is accepted when it denotes the same result as the reference sequence, and the same stores, calls, and prints. A call to a C function is not the same effect as a call to an Xae function. Sequences that contain jumps are accepted only when they are identical to the reference, because the checker does not prove across a jump.
+- An instruction sequence is accepted when it denotes the same result as the reference sequence, and the same stores, calls, and prints. A call to a C function is not the same effect as a call to an Xae function. Sequences that contain jumps are accepted only when they are identical to the reference, because the checker does not prove across a jump, except for one loop form. A counted sum `s = s + i` while `i` runs from 0 is accepted only when the checker proves it for every input: past the bound it has proved, the proposal rejoins the shielded loop, and inside that bound the accumulator is the loop's value. A proposal that fails that proof is rolled back.
 - A precomputed result is accepted only when it equals the reference evaluator on that expression. A result the checker has already proved does not get a second 53-bit check in the generated code.
 - A branch arm is accepted only when the condition is a constant and the checker's own evaluation of that constant selects the proposed arm.
 
@@ -63,19 +63,50 @@ A bare `movq %rdi, %rax; ret` in the same 20-million-call loop measures about 26
 
 | Objective | What Layer 0 does |
 | --- | --- |
-| Lightspeed | Compile of 2000 functions went from 45.2 ms at the first seal to 26.0 ms. The `sum(2000000)` loop went from outside the subset to 3.18 ms, and to about 1.4 ms when the box commits the closed call. |
+| Lightspeed | Compile of 2000 functions went from 45.2 ms at the first seal to 26.0 ms. A runtime sum `0 .. 130000000` went from 99.1 ms to 17.1 ms with the box off, and to a mean of 0.41 ms when the box commits. The ranges of that committed run and of Rust with overflow checks off overlap; both are a process start plus a few arithmetic instructions. |
 | Built for AI | The integer kernel is a C function, `xae_name`, with no `main` of its own when the program is only functions. A later training step can call that ABI. This layer does not run training. |
 | Secure by construction | The 53-bit shield and the divide-by-zero trap are in the generated code, on both CPUs, in the PTX listing, and in `runKernel`. A rejected prediction never becomes that code. A value the checker has already proved in range does not carry a second shield. |
-| Self-auditing | The checker re-derives every proposal. Stores, prints, and calls are part of that check, and a C call is a different effect from an Xae call. Jumps are accepted only when the sequence is unchanged. |
+| Self-auditing | The checker re-derives every proposal. Stores, prints, and calls are part of that check, and a C call is a different effect from an Xae call. A loop proposal is kept only when it matches the loop for every input, including the input that must take the shielded path. |
 | Talks to every language | `extern fn` after `permit foreign` calls C. `cHeader` is the other direction. Integers, six arguments, the platform ABI, and the C file owns `main`. |
 | Hardware-native | x86-64 and AArch64 run the integer and boolean subset, including `for i in range`. PTX is the same list, with the same divide-by-zero trap. `runKernel` executes that list on the CPU. |
 | AI-to-AI protocol | Does not apply at this layer. |
 | Self-evolving | The sealed parameters can be rebuilt. The checker still gates whatever they propose. How a proposal is chosen stays inside the box. |
 | Lightweight and Simple | One instruction list, three printers, and a checker that fits in one file. The leaf `return n + <constant>` path is one template. |
-| Predictive scope | The box may skip a sequence, a result, or a dead arm. On `say sum(2000000)` the committed result matches a plain print. The induction step's skipped shield is a separate, checked fact about a value that stays in range, and it shows up in the loop time. |
+| Predictive scope | The box may skip a sequence, a result, or a dead arm. On the runtime sum it commits once and rolls back nothing, and the printed total matches the loop. The build kept 1 of 9 loop proposals. Primes and `fib` get no proposal. |
 
 ## Layer 0 status and what Layer 1 needs from it
 
 Layer 0 is the integer and boolean machine, the C boundary, and the kernel IR. Both CPUs run it. The GPU path is that same IR: the PTX text carries the traps, and `runKernel` is the execution this machine can check. The box can replace a closed call with a value the checker recomputes, and a loop induction step does not repeat a shield the range already proved.
 
-Layer 1 can take this as the bottom of the language. It needs three things from here, and they are in place: a stable calling convention (`xae_name`, six integer arguments, no private `main`), the counted loop `for i in range` that the tensor kernels are written in, and one instruction list that a CPU and a GPU listing both consume. Records, vectors, and strings are the first slice of Layer 1 (`docs/LAYER1.md`). Still above this boundary: `guard`, a non-constant `range` step, and a real device for the PTX.
+Layer 1 can take this as the bottom of the language. It needs three things from here, and they are in place: a stable calling convention (`xae_name`, six integer arguments, no private `main`), the counted loop `for i in range` that the tensor kernels are written in, and one instruction list that a CPU and a GPU listing both consume. Records, vectors, strings, `guard`, and a non-constant `range` step are in Layer 1 (`docs/LAYER1.md`). Still above this boundary: a real device for the PTX.
+
+## Speed, measured with hyperfine
+
+`bench/run.sh` builds the same three programs in Xae, C (`gcc -O2`), Rust (`rustc -C opt-level=2`, overflow checks on, and for the sum also off), and Go, and times them with hyperfine on x86-64. `N` is an environment variable. The Xae programs read it with `extern fn readn()`, so the compiler cannot fold it. The numbers below are means from this machine (`--shell=none`). The sum used 10 runs. Primes and `fib` used 5.
+
+Sum of `0 .. N` for `N = 130000000`. "Before" is the compiler at the Layer 1 round 2 commit, on this machine. "Loop" is this round with the box off. "Box" is this round with the box on.
+
+| | Xae | C -O2 | Rust, checks on | Rust, checks off | Go |
+| --- | --- | --- | --- | --- | --- |
+| before | 99.1 ms | 33.3 ms | 33.6 ms | 0.56 ms | 66.6 ms |
+| loop | 17.1 ms | 33.3 ms | 33.6 ms | 0.56 ms | 66.6 ms |
+| box | 0.41 ms | 33.3 ms | 33.6 ms | 0.56 ms | 66.6 ms |
+
+The loop beats C, Rust with checks, and Go. The committed run's mean is under Rust with checks off. The ranges overlap (Xae 0.28–0.75 ms, Rust 0.43–0.65 ms), so that pair is one band. Compiling the benchmark commits the loop once and rolls nothing back. The deterministic loop is what runs when the predictor says nothing.
+
+Primes below `200000` by the same trial division in every language. This round did not move it.
+
+| | Xae | C -O2 | Rust, checks on | Go |
+| --- | --- | --- | --- | --- |
+| before | 19.6 ms | 18.7 ms | 12.2 ms | 20.0 ms |
+| after | 19.6 ms | 18.7 ms | 12.2 ms | 20.0 ms |
+
+Xae is just ahead of Go, just behind C, and behind Rust. The predictor abstains: 0 commits, 0 rollbacks.
+
+`fib(32)`, naive recursion. Before this round, `fib(10)` was `-80` because the first argument register was reused after the call. It is 55 now, on x86-64 and on AArch64, and `fib(32)` is 2178309.
+
+| | Xae | C -O2 | Rust, checks on | Go |
+| --- | --- | --- | --- | --- |
+| after | 10.1 ms | 3.5 ms | 8.6 ms | 9.8 ms |
+
+Xae is behind all three. The add of the two recursive results still takes the 53-bit shield. C does not check. The predictor abstains.

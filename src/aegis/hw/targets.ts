@@ -63,10 +63,10 @@ function aprint(fn: FnEmit): string {
       else if (!insn.proven && !insn.ref) lines.push(...ashield());
       lines.push(`str x0, ${amem(insn.slot)}`);
     }
-    else if (insn.op === "add") lines.push(`ldr x11, ${amem(insn.slot)}`, "adds x0, x0, x11", "b.vs xae_overflow");
+    else if (insn.op === "add") lines.push(`ldr x11, ${amem(insn.slot)}`, ...(insn.bare ? ["add x0, x0, x11"] : ["adds x0, x0, x11", "b.vs xae_overflow"]));
     else if (insn.op === "sub") lines.push(`ldr x11, ${amem(insn.slot)}`, "subs x0, x0, x11", "b.vs xae_overflow");
     else if (insn.op === "mul") lines.push(`ldr x11, ${amem(insn.slot)}`, "mul x0, x0, x11");
-    else if (insn.op === "addi") lines.push(`ldr x11, =${insn.value}`, "adds x0, x0, x11", "b.vs xae_overflow");
+    else if (insn.op === "addi") lines.push(`ldr x11, =${insn.value}`, ...(insn.bare ? ["add x0, x0, x11"] : ["adds x0, x0, x11", "b.vs xae_overflow"]));
     else if (insn.op === "subi") lines.push(`ldr x11, =${insn.value}`, "subs x0, x0, x11", "b.vs xae_overflow");
     else if (insn.op === "muli") lines.push(`ldr x11, =${insn.value}`, "mul x0, x0, x11");
     else if (insn.op === "div" || insn.op === "rem") {
@@ -86,7 +86,7 @@ function aprint(fn: FnEmit): string {
     else if (insn.op === "arg") lines.push(...(insn.raw ? [] : ashield()), `str x0, ${temp(insn.i)}`);
     else if (insn.op === "argslot") lines.push(`ldr x0, ${amem(insn.slot)}`, ...(insn.raw ? [] : ashield()), `str x0, ${temp(insn.i)}`);
     else if (insn.op === "call") {
-      for (let i = 0; i < insn.n; i++) lines.push(`ldr ${AARG[i]}, ${temp(i)}`);
+      if (!insn.direct) for (let i = 0; i < insn.n; i++) lines.push(`ldr ${AARG[i]}, ${temp(i)}`);
       lines.push(insn.foreign ? `bl ${insn.name}` : `bl xae_${insn.name}`);
     }     else if (insn.op === "say") {
       if (insn.ref || insn.dyn) lines.push("bl xaert_say");
@@ -103,6 +103,9 @@ function aprint(fn: FnEmit): string {
     else if (insn.op === "jmp") lines.push(`b ${insn.name}`);
     else if (insn.op === "jz") lines.push(`cbz x0, ${insn.name}`);
     else if (insn.op === "trap") lines.push("b xae_overflow");
+    else if (insn.op === "stepsum") {
+      lines.push(`${insn.head}:`, `ldr x11, ${amem(insn.ind)}`, `ldr x12, ${amem(insn.acc)}`, "add x12, x12, x11", `str x12, ${amem(insn.acc)}`, "add x11, x11, #1", `str x11, ${amem(insn.ind)}`, `ldr x13, ${amem(insn.bound)}`, "cmp x11, x13", `b.lt ${insn.head}`);
+    }
     else if (insn.op === "jf" || insn.op === "jfi") {
       const cond = insn.cc === "lt" ? "ge" : insn.cc === "le" ? "gt" : insn.cc === "gt" ? "le" : insn.cc === "ge" ? "lt" : insn.cc === "eq" ? "ne" : "eq";
       if (insn.op === "jf") lines.push(`ldr x11, ${amem(insn.slot)}`, "cmp x0, x11", `b.${cond} ${insn.name}`);
@@ -182,7 +185,13 @@ function pprint(fn: FnEmit): string {
     else if (insn.op === "cmpi") lines.push(`  setp.${insn.cc === "eq" ? "eq" : insn.cc === "ne" ? "ne" : insn.cc === "lt" ? "lt" : insn.cc === "le" ? "le" : insn.cc === "gt" ? "gt" : "ge"}.s64 %p0, %a, ${insn.value};`, "  selp.b64 %a, 1, 0, %p0;");
     else if (insn.op === "arg") lines.push(`  mov.b64 %s${fn.locals + fn.scratch + insn.i}, %a;`);
     else if (insn.op === "argslot") lines.push(`  mov.b64 %s${fn.locals + fn.scratch + insn.i}, ${slot(insn.slot)};`);
-    else if (insn.op === "call") lines.push(`  call (%a), ${insn.foreign ? insn.name : `xae_${insn.name}`}, (${Array.from({ length: insn.n }, (_, i) => `%s${fn.locals + fn.scratch + i}`).join(", ")});`);
+    else if (insn.op === "call") {
+      if (insn.direct) lines.push(`  mov.b64 %s${fn.locals + fn.scratch}, %a;`);
+      const args = insn.direct
+        ? `%s${fn.locals + fn.scratch}`
+        : Array.from({ length: insn.n }, (_, i) => `%s${fn.locals + fn.scratch + i}`).join(", ");
+      lines.push(`  call (%a), ${insn.foreign ? insn.name : `xae_${insn.name}`}, (${args});`);
+    }
     else if (insn.op === "say") lines.push("  // say has no device printf on this target");
     else if (insn.op === "ret") {
       if (!insn.proven) lines.push(...pshield("%a").map((l) => `  ${l}`));
@@ -192,6 +201,15 @@ function pprint(fn: FnEmit): string {
     else if (insn.op === "jmp") lines.push(`  bra ${insn.name};`);
     else if (insn.op === "jz") lines.push("  setp.eq.s64 %p0, %a, 0;", `  @%p0 bra ${insn.name};`);
     else if (insn.op === "trap") lines.push("  trap;");
+    else if (insn.op === "stepsum") {
+      lines.push(
+        `${insn.head}:`,
+        `  add.s64 ${slot(insn.acc)}, ${slot(insn.acc)}, ${slot(insn.ind)};`,
+        `  add.s64 ${slot(insn.ind)}, ${slot(insn.ind)}, 1;`,
+        `  setp.lt.s64 %p0, ${slot(insn.ind)}, ${slot(insn.bound)};`,
+        `  @%p0 bra ${insn.head};`,
+      );
+    }
     else if (insn.op === "jf" || insn.op === "jfi") {
       const cond = insn.cc === "lt" ? "ge" : insn.cc === "le" ? "gt" : insn.cc === "gt" ? "le" : insn.cc === "ge" ? "lt" : insn.cc === "eq" ? "ne" : "eq";
       const right = insn.op === "jf" ? slot(insn.slot) : `${insn.value}`;

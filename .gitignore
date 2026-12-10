@@ -27,6 +27,7 @@ src/aegis/port/numeric.wasm
 
 # Local scratch
 artifacts/
+bench/out/
 screenshots/
 coverage/
 
