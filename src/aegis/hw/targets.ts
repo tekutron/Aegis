@@ -1,0 +1,158 @@
+import type { Insn } from "./box.ts";
+
+type FnEmit = { name: string; params: number; locals: number; scratch: number; insns: Insn[] };
+type Image = { fns: FnEmit[]; main: FnEmit };
+
+const AARG = ["x0", "x1", "x2", "x3", "x4", "x5"];
+const CC: Record<string, string> = { lt: "lt", le: "le", gt: "gt", ge: "ge", eq: "eq", ne: "ne" };
+
+function bytes(fn: FnEmit): number {
+  const raw = (fn.locals + fn.scratch + 6) * 8;
+  return Math.max(16, (raw + 15) & ~15);
+}
+
+function amem(slot: number): string {
+  return `[x29, #-${(slot + 1) * 8}]`;
+}
+
+function ashield(): string[] {
+  return [
+    "adrp x10, .Lxae_hi",
+    "add x10, x10, :lo12:.Lxae_hi",
+    "ldr x10, [x10]",
+    "cmp x0, x10",
+    "b.gt xae_overflow",
+    "adrp x10, .Lxae_lo",
+    "add x10, x10, :lo12:.Lxae_lo",
+    "ldr x10, [x10]",
+    "cmp x0, x10",
+    "b.lt xae_overflow",
+  ];
+}
+
+function aprint(fn: FnEmit): string {
+  const lines: string[] = [];
+  const name = fn.name === "main" ? "main" : `xae_${fn.name}`;
+  lines.push(fn.name === "main" ? ".globl main" : `.globl ${name}`, `${name}:`);
+  lines.push("stp x29, x30, [sp, #-16]!", "mov x29, sp", `sub sp, sp, #${bytes(fn)}`);
+  for (let i = 0; i < fn.params; i++) lines.push(`mov x0, ${AARG[i]}`, ...ashield().map((l) => l), `str x0, ${amem(i)}`);
+  const temp = (i: number) => amem(fn.locals + fn.scratch + i);
+  for (const insn of fn.insns) {
+    if (insn.op === "imm") lines.push(`ldr x0, =${insn.value}`);
+    else if (insn.op === "load") lines.push(`ldr x0, ${amem(insn.slot)}`);
+    else if (insn.op === "store") lines.push(...ashield(), `str x0, ${amem(insn.slot)}`);
+    else if (insn.op === "add") lines.push(`ldr x11, ${amem(insn.slot)}`, "add x0, x0, x11");
+    else if (insn.op === "sub") lines.push(`ldr x11, ${amem(insn.slot)}`, "sub x0, x0, x11");
+    else if (insn.op === "mul") lines.push(`ldr x11, ${amem(insn.slot)}`, "mul x0, x0, x11");
+    else if (insn.op === "addi") lines.push(`ldr x11, =${insn.value}`, "adds x0, x0, x11");
+    else if (insn.op === "subi") lines.push(`ldr x11, =${insn.value}`, "subs x0, x0, x11");
+    else if (insn.op === "muli") lines.push(`ldr x11, =${insn.value}`, "mul x0, x0, x11");
+    else if (insn.op === "div" || insn.op === "rem") {
+      lines.push(`ldr x11, ${amem(insn.slot)}`, "cbz x11, xae_overflow", "sdiv x12, x0, x11");
+      if (insn.op === "rem") lines.push("msub x0, x12, x11, x0");
+      else lines.push("mov x0, x12");
+    } else if (insn.op === "divi" || insn.op === "remi") {
+      if (insn.value === 0n) lines.push("b xae_overflow");
+      else {
+        lines.push(`ldr x11, =${insn.value}`, "sdiv x12, x0, x11");
+        if (insn.op === "remi") lines.push("msub x0, x12, x11, x0");
+        else lines.push("mov x0, x12");
+      }
+    } else if (insn.op === "neg") lines.push("neg x0, x0");
+    else if (insn.op === "cmp") lines.push(`ldr x11, ${amem(insn.slot)}`, "cmp x0, x11", `cset x0, ${CC[insn.cc]}`);
+    else if (insn.op === "cmpi") lines.push(`ldr x11, =${insn.value}`, "cmp x0, x11", `cset x0, ${CC[insn.cc]}`);
+    else if (insn.op === "arg") lines.push(...ashield(), `str x0, ${temp(insn.i)}`);
+    else if (insn.op === "argslot") lines.push(`ldr x0, ${amem(insn.slot)}`, ...ashield(), `str x0, ${temp(insn.i)}`);
+    else if (insn.op === "call") {
+      for (let i = 0; i < insn.n; i++) lines.push(`ldr ${AARG[i]}, ${temp(i)}`);
+      lines.push(`bl xae_${insn.name}`);
+    } else if (insn.op === "say") {
+      lines.push(
+        ...ashield(),
+        "mov x1, x0",
+        "adrp x0, .Lxae_fmt",
+        "add x0, x0, :lo12:.Lxae_fmt",
+        "bl printf",
+      );
+    } else if (insn.op === "ret") lines.push(...ashield(), "mov sp, x29", "ldp x29, x30, [sp], #16", "ret");
+    else if (insn.op === "label") lines.push(`${insn.name}:`);
+    else if (insn.op === "jmp") lines.push(`b ${insn.name}`);
+    else if (insn.op === "jz") lines.push(`cbz x0, ${insn.name}`);
+  }
+  return lines.map((line) => (line.endsWith(":") || line.startsWith(".") ? line : `  ${line}`)).join("\n");
+}
+
+export function assembleArm64(image: Image): string {
+  return [
+    ".section .rodata",
+    ".Lxae_fmt:",
+    '  .asciz "%ld\\n"',
+    ".Lxae_hi:",
+    "  .quad 9007199254740991",
+    ".Lxae_lo:",
+    "  .quad -9007199254740991",
+    ".text",
+    ...image.fns.map(aprint),
+    aprint(image.main),
+    ".globl xae_overflow",
+    "xae_overflow:",
+    "  mov w0, #1",
+    "  bl exit",
+    "",
+  ].join("\n");
+}
+
+function pshield(reg: string): string[] {
+  return [
+    `setp.gt.s64 %p0, ${reg}, 9007199254740991;`,
+    "@%p0 trap;",
+    `setp.lt.s64 %p0, ${reg}, -9007199254740991;`,
+    "@%p0 trap;",
+  ];
+}
+
+function pprint(fn: FnEmit): string {
+  const name = fn.name === "main" ? "xae_main" : `xae_${fn.name}`;
+  const params = Array.from({ length: fn.params }, (_, i) => `.reg .b64 %p${i}`).join(", ");
+  const lines = [
+    `.visible .func (.reg .b64 %ret) ${name}(${params})`,
+    "{",
+    "  .reg .b64 %a;",
+    `  .reg .b64 %s<${Math.max(8, fn.locals + fn.scratch + 8)}>;`,
+    "  .reg .pred %p0;",
+  ];
+  for (let i = 0; i < fn.params; i++) lines.push(`  mov.b64 %s${i}, %p${i};`);
+  const slot = (n: number) => `%s${n}`;
+  for (const insn of fn.insns) {
+    if (insn.op === "imm") lines.push(`  mov.b64 %a, ${insn.value};`);
+    else if (insn.op === "load") lines.push(`  mov.b64 %a, ${slot(insn.slot)};`);
+    else if (insn.op === "store") lines.push(...pshield("%a").map((l) => `  ${l}`), `  mov.b64 ${slot(insn.slot)}, %a;`);
+    else if (insn.op === "add") lines.push(`  add.s64 %a, %a, ${slot(insn.slot)};`);
+    else if (insn.op === "sub") lines.push(`  sub.s64 %a, %a, ${slot(insn.slot)};`);
+    else if (insn.op === "mul") lines.push(`  mul.lo.s64 %a, %a, ${slot(insn.slot)};`);
+    else if (insn.op === "addi") lines.push(`  add.s64 %a, %a, ${insn.value};`);
+    else if (insn.op === "subi") lines.push(`  sub.s64 %a, %a, ${insn.value};`);
+    else if (insn.op === "muli") lines.push(`  mul.lo.s64 %a, %a, ${insn.value};`);
+    else if (insn.op === "div") lines.push(`  div.s64 %a, %a, ${slot(insn.slot)};`);
+    else if (insn.op === "rem") lines.push(`  rem.s64 %a, %a, ${slot(insn.slot)};`);
+    else if (insn.op === "divi") lines.push(`  div.s64 %a, %a, ${insn.value};`);
+    else if (insn.op === "remi") lines.push(`  rem.s64 %a, %a, ${insn.value};`);
+    else if (insn.op === "neg") lines.push("  neg.s64 %a, %a;");
+    else if (insn.op === "cmp") lines.push(`  setp.${insn.cc === "lt" ? "lt" : insn.cc === "le" ? "le" : insn.cc === "gt" ? "gt" : insn.cc === "ge" ? "ge" : insn.cc === "eq" ? "eq" : "ne"}.s64 %p0, %a, ${slot(insn.slot)};`, "  selp.b64 %a, 1, 0, %p0;");
+    else if (insn.op === "cmpi") lines.push(`  setp.${insn.cc === "eq" ? "eq" : insn.cc === "ne" ? "ne" : insn.cc === "lt" ? "lt" : insn.cc === "le" ? "le" : insn.cc === "gt" ? "gt" : "ge"}.s64 %p0, %a, ${insn.value};`, "  selp.b64 %a, 1, 0, %p0;");
+    else if (insn.op === "arg") lines.push(`  mov.b64 %s${fn.locals + fn.scratch + insn.i}, %a;`);
+    else if (insn.op === "argslot") lines.push(`  mov.b64 %s${fn.locals + fn.scratch + insn.i}, ${slot(insn.slot)};`);
+    else if (insn.op === "call") lines.push(`  call (%a), xae_${insn.name}, (${Array.from({ length: insn.n }, (_, i) => `%s${fn.locals + fn.scratch + i}`).join(", ")});`);
+    else if (insn.op === "say") lines.push("  // say has no device printf on this target");
+    else if (insn.op === "ret") lines.push(...pshield("%a").map((l) => `  ${l}`), "  mov.b64 %ret, %a;", "  ret;");
+    else if (insn.op === "label") lines.push(`${insn.name}:`);
+    else if (insn.op === "jmp") lines.push(`  bra ${insn.name};`);
+    else if (insn.op === "jz") lines.push("  setp.eq.s64 %p0, %a, 0;", `  @%p0 bra ${insn.name};`);
+  }
+  lines.push("}");
+  return lines.join("\n");
+}
+
+export function assemblePtx(image: Image): string {
+  return [".version 8.5", ".target sm_75", ".address_size 64", ...image.fns.map(pprint), pprint(image.main), ""].join("\n");
+}
