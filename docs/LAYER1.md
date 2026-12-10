@@ -2,6 +2,16 @@
 
 Xae (pronounced "zay") is the everything language at lightspeed. Layer 0 is the integer machine. This layer is the values the rest of the language is written in: records, vectors, and text, on the same two CPUs.
 
+## What landed
+
+Round 1 put text, vectors, and records on x86-64 and AArch64.
+
+Round 2 adds `guard` and a `range` step that is computed at run time.
+
+- `guard cond` stops the program when `cond` is zero, the same test `if` and `while` use in this subset, and prints `guard failed`.
+- `guard cond : message` prints that message instead. The message is any value this subset can show, and it is evaluated only when the guard fails.
+- `for i in range(start, end, step)` takes a step that is not a constant. The step is read once. Zero traps with `range() step cannot be 0`. A positive step walks `i < end`; a negative step walks `i > end`. A constant step, including a constant zero, is still decided while compiling.
+
 ## What landed in round 1
 
 The hardware subset now builds and uses three values, on x86-64 and on AArch64, with the same reference interpreter.
@@ -40,10 +50,22 @@ The integer path does not walk the new value code. The loop and the compile stay
 | Lightweight and Simple | One tag bit, one bump heap, three value kinds. Integer programs do not pay for them. |
 | Predictive scope | On integer code the box behaves as it did in Layer 0. Aggregate calls are visible effects, so a proposal cannot delete one and still pass. |
 
-## What Layer 1 still needs
+## Save point
 
-- `guard`, including the message form.
-- A `range` step that is not a constant.
-- A real device for the PTX. `runKernel` remains the check this machine can do.
-- Reclaiming the bump heap, and text beyond a single byte.
-- The bracket list form. `vec` is the packed integer vector; `[1, 2]` is still outside this subset.
+Done: text, `vec`, `seal`, `guard` with and without a message, and `for i in range` with a constant or a runtime step. x86-64 and AArch64 run them. The reference interpreter is the check. `runKernel` runs the same instruction list. Against `5ce05bc`, `say sum(2000000)` went from 3.36 ms to 3.08 ms. The 2000-function compile stayed on 6007 IR ops.
+
+Left, in this order:
+
+1. Reclaim the bump heap. A long run that builds values will fill the 1 MiB buffer and stop.
+2. Text past one byte. A code point above 255 is rejected at compile time. `len` counts bytes.
+3. The bracket list `[1, 2]`. It is still outside this subset. `vec` is the packed vector.
+4. A real PTX device. `runKernel` is the execution this machine can check. Guard and a runtime step are in the instruction list; they are not launched on a GPU here.
+5. Full-language truth. This subset treats zero as false, matching its own `if` and `while`. The rest of Xae treats only `false` and `null` as false, so `guard 0` fails here and would pass there.
+
+Known bugs:
+
+- The bump heap is never freed. A program that allocates past the buffer exits with `out of memory`.
+- A recursive function that keeps its first argument in the argument register is wrong after the call returns. `fib(10)` is the case. That is a Layer 0 calling-convention bug, not a `guard` or `range` bug.
+- Comparisons and `guard` do not see `null`. There is no `null` in this subset.
+
+Next step after this save point: fix the argument-register bug, then tighten the integer loop so a runtime `N` is competitive with C, Rust, and Go, without dropping the 53-bit shield.

@@ -224,6 +224,7 @@ export function objKind(heap: Heap, v: bigint): "str" | "vec" | "seal" {
 }
 
 export function hwCall(heap: Heap, name: string, args: bigint[]): bigint {
+  if (name === "xaert_fail") throw new Error(show(heap, args[0], false));
   if (name === "xaert_say") return 0n;
   if (name === "xaert_len") return hwLen(heap, args[0]);
   if (name === "xaert_index") return hwIndex(heap, args[0], args[1]);

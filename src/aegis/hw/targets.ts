@@ -102,6 +102,7 @@ function aprint(fn: FnEmit): string {
     else if (insn.op === "label") lines.push(`${insn.name}:`);
     else if (insn.op === "jmp") lines.push(`b ${insn.name}`);
     else if (insn.op === "jz") lines.push(`cbz x0, ${insn.name}`);
+    else if (insn.op === "trap") lines.push("b xae_overflow");
     else if (insn.op === "jf" || insn.op === "jfi") {
       const cond = insn.cc === "lt" ? "ge" : insn.cc === "le" ? "gt" : insn.cc === "gt" ? "le" : insn.cc === "ge" ? "lt" : insn.cc === "eq" ? "ne" : "eq";
       if (insn.op === "jf") lines.push(`ldr x11, ${amem(insn.slot)}`, "cmp x0, x11", `b.${cond} ${insn.name}`);
@@ -190,6 +191,7 @@ function pprint(fn: FnEmit): string {
     else if (insn.op === "label") lines.push(`${insn.name}:`);
     else if (insn.op === "jmp") lines.push(`  bra ${insn.name};`);
     else if (insn.op === "jz") lines.push("  setp.eq.s64 %p0, %a, 0;", `  @%p0 bra ${insn.name};`);
+    else if (insn.op === "trap") lines.push("  trap;");
     else if (insn.op === "jf" || insn.op === "jfi") {
       const cond = insn.cc === "lt" ? "ge" : insn.cc === "le" ? "gt" : insn.cc === "gt" ? "le" : insn.cc === "ge" ? "lt" : insn.cc === "eq" ? "ne" : "eq";
       const right = insn.op === "jf" ? slot(insn.slot) : `${insn.value}`;

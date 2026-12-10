@@ -119,6 +119,13 @@ static void show(int64_t v, int nested, char *out, size_t cap) {
   die("expected a reference");
 }
 
+void xaert_fail(int64_t v) {
+  char buf[4096];
+  show(v, 0, buf, sizeof buf);
+  fprintf(stderr, "%s\n", buf);
+  exit(1);
+}
+
 int64_t xaert_say(int64_t v) {
   char buf[4096];
   show(v, 0, buf, sizeof buf);
