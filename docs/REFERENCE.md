@@ -3,7 +3,7 @@
 Xae is pronounced "zay". This file is the language an AI should program against. Two runners accept that language today.
 
 - The full language runs through `executeJs` (and the studio). `is` works here.
-- The native subset runs through `compileMachine` to x86-64 or Linux AArch64. It is integers, booleans, UTF-8 text, `[1, 2]` lists, `null`, `vec`, `seal`, `guard`, `range`, and `extern fn`. Anything else is a compile error. See the section "Native subset".
+- The native subset runs through `compileMachine` to x86-64, Linux AArch64, or macOS arm64 Mach-O. It is integers, booleans, UTF-8 text, `[1, 2]` lists, `null`, `vec`, `seal`, `guard`, `range`, and `extern fn`. Anything else is a compile error. See the section "Native subset". The Mac commands are in `docs/MACOS.md`.
 
 Examples under `examples/` are executed by the test suite. The expected lines are the matching `.out` file.
 
@@ -252,6 +252,8 @@ runKernel("fn first() {\n  let v = vec [4, 5]\n  return v[0]\n}\n", "first", [])
 returns `{ value: 4n }`.
 
 `compileMachine(source, { target: "ptx" })` prints PTX for the same list. This tree has no device and does not load that text.
+
+`compileMachine(source, { target: "aarch64-macos", box: false })` prints an Apple arm64 Mach-O listing. The option string is `aarch64-macos`. `docs/MACOS.md` is the assemble, link, and ad-hoc sign sequence.
 
 The full language also has `tensor`, `matmul`, `softmax`, and the other names in `src/xae/stdlib.ts`. Those run in the interpreter and the numeric port. They are not the native subset.
 

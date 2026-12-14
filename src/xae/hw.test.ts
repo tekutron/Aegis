@@ -475,4 +475,65 @@ describe("x86-64 box", () => {
     assert.match(liar.asm, /add\.s64/);
     assert.ok(liar.trace.some((row) => row.path === "rolled-back"));
   });
+
+  it("emits an Apple arm64 Mach-O object", () => {
+    const compiled = compileMachine("say 1 + 1\n", { target: "aarch64-macos", box: false });
+    assert.equal(compiled.ok, true);
+    if (!compiled.ok) return;
+    assert.match(compiled.asm, /\.section __TEXT,__text,regular,pure_instructions/);
+    assert.match(compiled.asm, /\.section __TEXT,__const/);
+    assert.match(compiled.asm, /\.globl _main/);
+    assert.match(compiled.asm, /bl _printf/);
+    assert.match(compiled.asm, /bl _exit/);
+    assert.match(compiled.asm, /str x0, \[sp\]/);
+    assert.doesNotMatch(compiled.asm, /mov x1, x0/);
+    assert.match(compiled.asm, /@PAGE/);
+    assert.match(compiled.asm, /@PAGEOFF/);
+    assert.doesNotMatch(compiled.asm, /\bx18\b/);
+    for (const line of compiled.asm.split("\n")) {
+      const frame = line.match(/sub sp, sp, #(\d+)/);
+      if (frame) assert.equal(Number(frame[1]) % 16, 0, line);
+    }
+    const foreign = compileMachine("permit foreign\nextern fn add1(n)\nsay add1(41)\n", { target: "aarch64-macos", box: false });
+    assert.equal(foreign.ok, true);
+    if (!foreign.ok) return;
+    assert.match(foreign.asm, /bl _add1/);
+    const text = compileMachine("say \"hi\"\n", { target: "aarch64-macos", box: false });
+    assert.equal(text.ok, true);
+    if (!text.ok) return;
+    assert.match(text.asm, /bl _xaert_say/);
+
+    const dir = mkdtempSync(join(tmpdir(), "xae-macho-"));
+    writeFileSync(join(dir, "prog.s"), compiled.asm);
+    const obj = join(dir, "prog.o");
+    const bin = join(dir, "prog");
+    execFileSync("clang", ["--target=arm64-apple-macosx14.0.0", "-c", join(dir, "prog.s"), "-o", obj], { stdio: "pipe" });
+    const readobj = tool(["llvm-readobj-18", "llvm-readobj", "/usr/lib/llvm-18/bin/llvm-readobj"]);
+    const objdump = tool(["llvm-objdump-18", "llvm-objdump", "/usr/lib/llvm-18/bin/llvm-objdump"]);
+    const headers = execFileSync(readobj, ["--file-headers", obj], { encoding: "utf8" });
+    assert.match(headers, /Mach-O arm64/);
+    assert.match(headers, /Magic64/);
+    assert.match(headers, /CpuType: Arm64/);
+    assert.match(headers, /FileType: Relocatable/);
+    const dump = execFileSync(objdump, ["-d", "--macho", obj], { encoding: "utf8" });
+    assert.match(dump, /_main:/);
+    assert.match(dump, /str\s+x0, \[sp\]/);
+    assert.match(dump, /bl\s+_printf/);
+    const linker = tool(["ld64.lld", "/usr/lib/llvm-18/bin/ld64.lld"]);
+    execFileSync(linker, ["-arch", "arm64", "-platform_version", "macos", "14.0.0", "14.0.0", "-o", bin, obj, "-e", "_main", "-undefined", "dynamic_lookup"], { stdio: "pipe" });
+    const linked = execFileSync(readobj, ["--file-headers", bin], { encoding: "utf8" });
+    assert.match(linked, /FileType: Executable/);
+    assert.match(linked, /CpuType: Arm64/);
+    const priv = execFileSync(objdump, ["--macho", "--private-headers", bin], { encoding: "utf8" });
+    assert.match(priv, /LC_MAIN/);
+    assert.match(priv, /LC_CODE_SIGNATURE/);
+  });
 });
+
+function tool(names: string[]): string {
+  for (const name of names) {
+    const found = spawnSync("bash", ["-lc", `command -v ${name} || true`], { encoding: "utf8" }).stdout.trim();
+    if (found) return found;
+  }
+  throw new Error(`missing ${names.join(" or ")}`);
+}
