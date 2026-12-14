@@ -1,7 +1,7 @@
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compileMachine } from "../src/aegis/hw/machine.ts";
+import { compileMachine } from "../src/xae/hw/machine.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const out = join(root, "out");

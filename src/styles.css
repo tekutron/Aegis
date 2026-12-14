@@ -54,17 +54,17 @@
   color: var(--color-fg);
 }
 
-.aegis-layer {
+.xae-layer {
   scrollbar-width: none;
 }
-.aegis-layer::-webkit-scrollbar {
+.xae-layer::-webkit-scrollbar {
   display: none;
 }
 
-.aegis-input {
+.xae-input {
   caret-color: var(--color-fg);
 }
-.aegis-input::selection {
+.xae-input::selection {
   background: color-mix(in srgb, var(--color-primary) 35%, transparent);
   color: transparent;
 }

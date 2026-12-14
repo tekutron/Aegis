@@ -4,7 +4,7 @@ Xae (pronounced "zay") is the everything language at lightspeed. This layer is t
 
 ## The box
 
-Abra sits between a fragment of a program and the bytes we keep. It is sealed. Its parameters are produced by a build-time search and shipped as `src/aegis/hw/abra.seal.json`. How it chooses a proposal is not part of this surface.
+The magic box sits between a fragment of a program and the bytes we keep. It is sealed. Its parameters are produced by a build-time search and shipped as `src/xae/hw/magic-box.seal.json`. How it chooses a proposal is not part of this surface.
 
 The boundary is one function, `seal`:
 

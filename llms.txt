@@ -1,6 +1,6 @@
 # Xae
 
-Xae (pronounced "zay") is the language in this repository. The repository is still named Aegis. Start here, then open the doc that matches the task.
+Xae (pronounced "zay") is the language. Start here, then open the doc that matches the task.
 
 - docs/REFERENCE.md — grammar, types, every keyword, errors that change meaning, and a runnable example for each feature
 - docs/COOKBOOK.md — loops, text, records, calling C, kernels

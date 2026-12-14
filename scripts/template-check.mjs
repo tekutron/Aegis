@@ -1,6 +1,6 @@
 // Stock app-builder checks. This studio has diverged (branding, auth file, grok skills).
-// Set AEGIS_TEMPLATE_CHECKS=1 to run them anyway.
+// Set XAE_TEMPLATE_CHECKS=1 to run them anyway.
 export const templateSkip =
-  process.env.AEGIS_TEMPLATE_CHECKS === "1"
+  process.env.XAE_TEMPLATE_CHECKS === "1"
     ? false
-    : "stock template check — set AEGIS_TEMPLATE_CHECKS=1 to run";
+    : "stock template check — set XAE_TEMPLATE_CHECKS=1 to run";

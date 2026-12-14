@@ -9,8 +9,8 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { blankProgram, examples, runAegis, type RunResult } from "@/aegis";
-import { deviceLine, probeGpu } from "@/aegis/gpu";
+import { blankProgram, examples, runXae, type RunResult } from "@/xae";
+import { deviceLine, probeGpu } from "@/xae/gpu";
 import { CodeEditor } from "@/components/code-editor";
 
 type Pane = "code" | "out" | "guide";
@@ -22,8 +22,8 @@ interface SavedProgram {
   updated: number;
 }
 
-const DRAFT_KEY = "aegis.draft.v2";
-const SAVED_KEY = "aegis.saved.v1";
+const DRAFT_KEY = "xae.draft.v2";
+const SAVED_KEY = "xae.saved.v1";
 
 const GUIDE = [
   {
@@ -120,7 +120,7 @@ export function Studio() {
   const errorLine = result && !result.ok ? (result.error?.line ?? null) : null;
 
   function execute() {
-    const next = runAegis(source);
+    const next = runXae(source);
     setResult(next);
     if (window.matchMedia("(max-width: 767px)").matches) setPane("out");
   }
@@ -191,7 +191,7 @@ export function Studio() {
           <Shield className="size-5" aria-hidden />
         </div>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-lg leading-tight font-semibold">Aegis</h1>
+          <h1 className="truncate text-lg leading-tight font-semibold">Xae</h1>
           <p className="truncate text-xs text-muted">Sealed core</p>
         </div>
         <button
@@ -458,7 +458,7 @@ function CoreStrip({ result, device }: { result: RunResult; device: string }) {
         {core.instructions} instructions · {core.proved} erased · {core.live} live
       </p>
       <p>effects {effects}</p>
-      <p>{device}. A vector loop stays in Aegis. A foreign call is used only when it is faster for the whole array.</p>
+      <p>{device}. A vector loop stays in Xae. A foreign call is used only when it is faster for the whole array.</p>
       {core.listing.map((line) => (
         <p key={line}>{line}</p>
       ))}
@@ -470,7 +470,7 @@ function Guide() {
   return (
     <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
       <p className="mb-4 text-sm leading-6 text-muted">
-        Aegis compiles to a sealed core. A proved shield is deleted. An impossible one is refused. Integers
+        Xae compiles to a sealed core. A proved shield is deleted. An impossible one is refused. Integers
         cannot wrap. A seal cannot grow fields. clock and roll stay shut until a permit opens them.
       </p>
       <dl className="flex flex-col gap-4">

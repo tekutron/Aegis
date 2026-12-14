@@ -3,7 +3,7 @@ import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import appCss from "../styles.css?url";
 
-const APP_NAME = "Aegis";
+const APP_NAME = "Xae";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -13,7 +13,7 @@ export const Route = createRootRoute({
       { title: APP_NAME },
       {
         name: "description",
-        content: "Aegis is a guarded programming language you can write and run in the browser.",
+        content: "Xae is a guarded programming language you can write and run in the browser.",
       },
       { name: "theme-color", content: "#0b1118" },
     ],
