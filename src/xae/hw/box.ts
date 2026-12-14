@@ -28,6 +28,8 @@ export type Insn =
   | { op: "ret"; proven?: boolean; ref?: boolean; dyn?: boolean }
   | { op: "lit"; id: number }
   | { op: "sym"; id: number }
+  | { op: "nul" }
+  | { op: "not" }
   | { op: "shield" }
   | { op: "label"; name: string }
   | { op: "jmp"; name: string }
@@ -120,7 +122,7 @@ function simulate(insns: Insn[]): Sim | null {
   const effects: string[] = [];
   let calls = 0;
   for (const insn of insns) {
-    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym" || insn.op === "trap" || insn.op === "stepsum" || insn.op === "pcount") return null;
+    if (insn.op === "label" || insn.op === "jmp" || insn.op === "jz" || insn.op === "jf" || insn.op === "jfi" || insn.op === "lit" || insn.op === "sym" || insn.op === "nul" || insn.op === "not" || insn.op === "trap" || insn.op === "stepsum" || insn.op === "pcount") return null;
     if (insn.op === "inrange") {
       if (insn.slot < 0 || insn.slot >= SLOTS) return null;
       effects.push(`inrange ${insn.slot}`);

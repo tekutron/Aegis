@@ -1,0 +1,6 @@
+say "café"
+say len("café")
+say "café"[3]
+say "你"
+say len("你")
+say "a" + "你"
