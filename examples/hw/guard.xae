@@ -1,0 +1,6 @@
+fn need(n) {
+  guard n > 0 : "need n"
+  return n
+}
+
+say need(4)

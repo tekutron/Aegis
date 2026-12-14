@@ -1,0 +1,7 @@
+# expect: hw-run-fail
+# message: need n
+fn need(n) {
+  guard n > 0 : "need n"
+  return n
+}
+say need(0)

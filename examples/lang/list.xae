@@ -1,0 +1,6 @@
+let xs = [1, 2, 3]
+say xs
+say len(xs)
+say xs[0]
+xs[0] = 9
+say xs

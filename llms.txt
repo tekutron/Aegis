@@ -1,0 +1,14 @@
+# Xae
+
+Xae (pronounced "zay") is the language in this repository. The repository is still named Aegis. Start here, then open the doc that matches the task.
+
+- docs/REFERENCE.md — grammar, types, every keyword, errors that change meaning, and a runnable example for each feature
+- docs/COOKBOOK.md — loops, text, records, calling C, kernels
+- docs/ERRORS.md — compiler and runtime messages, the cause, and the fix
+- docs/LAYER0.md — the native machine, the sealed predictor boundary, and measured speed
+- docs/LAYER1.md — text, vectors, records, guard, and range on that machine, and what is not done yet
+- AGENTS.md — how to build, test, run, and change the compiler
+- examples/ — programs the test suite runs. A documented program that stops compiling fails the suite
+- bench/run.sh — reproducible timings against C, Rust, and Go
+
+The sealed predictor is on by default in the native compiler. Turn it off with `box: false`. A proposal is kept only after the checker proves it. A rejected proposal is rolled back and the ordinary program runs. How a proposal is chosen is not part of the language.

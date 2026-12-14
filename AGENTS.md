@@ -1,0 +1,84 @@
+# Working on Xae
+
+Xae (pronounced "zay") is the language. The git repository is Aegis. Do not rename the repository or the existing `src/aegis` paths.
+
+## Build and test
+
+Node 22 is the toolchain. Typecheck and the suite:
+
+```
+./node_modules/.bin/tsc --noEmit
+npm test
+```
+
+`npm test` runs the script tests and `src/aegis/*.test.ts`. That includes the hardware suite (x86-64 and AArch64 under QEMU) and `src/aegis/examples.test.ts`, which runs every program in `examples/`. A documented example that no longer compiles or no longer prints its `.out` file fails here.
+
+Native host tools used by those tests: `gcc`, `aarch64-linux-gnu-gcc`, `qemu-aarch64-static`. Benchmarks also want `rustc`, `go`, and `hyperfine`.
+
+```
+node --experimental-strip-types bench/compile.mjs
+bash bench/run.sh
+```
+
+`bench/compile.mjs` writes assembly for `bench/*.xae` with the predictor on. `N` is read at runtime through `extern fn readn()`.
+
+## Run a program
+
+The full language, in process:
+
+```
+node --experimental-strip-types -e '
+import { executeJs } from "./src/aegis/jsrun.ts";
+const r = executeJs("say 1 + 1\n", []);
+console.log(r.ok, r.lines);
+'
+```
+
+The native subset:
+
+```
+node --experimental-strip-types -e '
+import { compileMachine, reference } from "./src/aegis/hw/machine.ts";
+const src = "say 1 + 1\n";
+console.log(reference(src));
+console.log(compileMachine(src, { box: false, target: "x64" }).ok);
+'
+```
+
+`compileMachine` targets:
+
+| `target` | What you get |
+| --- | --- |
+| omitted or `"x64"` | x86-64 System V assembly. `gcc` assembles it. |
+| `"arm64"` | Linux AArch64 assembly. `aarch64-linux-gnu-gcc -static`, then `qemu-aarch64-static`. |
+| `"ptx"` | PTX text for sm_75. Nothing here loads it onto a GPU. `runKernel` runs the same instruction list on the CPU. |
+
+`box` defaults to on. `box: false` skips the predictor and emits the ordinary program. There is no command-line `--target` flag yet. Pass the option to `compileMachine`.
+
+Link a program that uses text, vectors, records, or `guard` with `src/aegis/hw/heap.c`. An integer-only program must not refer to `xaert_` and links without that file.
+
+## Repo map
+
+| Path | Role |
+| --- | --- |
+| `src/aegis/lexer.ts`, `parser.ts` | The language grammar |
+| `src/aegis/compile.ts`, `vm.ts`, `jsrun.ts` | The full-language compiler and interpreters |
+| `src/aegis/stdlib.ts` | Builtins such as `len`, `range`, math, tensors |
+| `src/aegis/hw/` | Native subset: instruction list, x86-64, AArch64, PTX, heap |
+| `src/aegis/hw/machine.ts` | `compileMachine`, `reference`, `runKernel`, `cHeader` |
+| `docs/REFERENCE.md` | What a program may say |
+| `docs/LAYER0.md`, `docs/LAYER1.md` | Save points for the native machine and the values on it |
+| `examples/` | Programs the suite executes |
+| `bench/` | The cross-language timings |
+
+## Conventions
+
+- New branches match `cursor/<name>-8c47`, lowercase.
+- Update `docs/REFERENCE.md`, `docs/ERRORS.md`, and `examples/` in the same change as the feature. The suite runs the examples.
+- The predictor stays sealed. Docs may say how to turn it on and off, and that a commit happens only after the checker proves the proposal, with rollback otherwise. They do not describe how a proposal is chosen.
+- Integer programs stay free of the heap runtime.
+- The 53-bit shield is `±(2^53 − 1)`. Overflow and division by zero trap. Do not make integers wrap.
+
+## What is not native yet
+
+The hardware subset does not yet lower lists written as `[1, 2]`, code points above 255, `null`, or `is`. Those run on the full-language interpreter. `docs/LAYER1.md` lists what the native values layer still owes. A macOS Mach-O target and a Metal path are not in the tree yet.

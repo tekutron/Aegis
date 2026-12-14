@@ -1,0 +1,8 @@
+permit foreign
+extern fn add1(n)
+
+fn go(n) {
+  return n + 1
+}
+
+say go(41)

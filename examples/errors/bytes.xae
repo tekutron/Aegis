@@ -1,0 +1,3 @@
+# expect: hw-fail
+# message: this subset keeps text in bytes
+say "你"
