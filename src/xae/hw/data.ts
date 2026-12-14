@@ -6,7 +6,14 @@ export const TAG = 1n << 54n;
 export type Obj =
   | { k: "str"; s: string }
   | { k: "vec"; data: bigint[] }
+  | { k: "list"; data: bigint[] }
   | { k: "seal"; fields: { name: string; v: bigint }[] };
+
+export const NULL_REF = TAG;
+
+export function isNull(v: bigint): boolean {
+  return v === NULL_REF;
+}
 
 export type Heap = { n: bigint; objs: Map<bigint, Obj>; names: string[] };
 
@@ -60,10 +67,12 @@ function fit(v: bigint): bigint {
 }
 
 export function show(heap: Heap, v: bigint, nested: boolean): string {
+  if (isNull(v)) return "null";
   if (!isRef(v)) return v.toString();
   const item = obj(heap, v);
   if (item.k === "str") return nested ? JSON.stringify(item.s) : item.s;
   if (item.k === "vec") return `vec [${item.data.map((n) => n.toString()).join(", ")}]`;
+  if (item.k === "list") return `[${item.data.map((n) => show(heap, n, true)).join(", ")}]`;
   const parts = item.fields.map((field) => `${field.name}: ${show(heap, field.v, true)}`);
   return `seal {${parts.join(", ")}}`;
 }
@@ -79,6 +88,7 @@ export function hwIndex(heap: Heap, target: bigint, index: bigint): bigint {
   if (!isRef(target)) throw new Error("only text and lists can be indexed");
   const item = obj(heap, target);
   if (item.k === "vec") return item.data[at(index, item.data.length, "vector index out of range")];
+  if (item.k === "list") return item.data[at(index, item.data.length, "list index out of range")];
   if (item.k === "str") {
     const chars = Array.from(item.s);
     const ch = chars[at(index, chars.length, "text index out of range")] ?? "";
@@ -90,9 +100,33 @@ export function hwIndex(heap: Heap, target: bigint, index: bigint): bigint {
 export function hwSetIndex(heap: Heap, target: bigint, index: bigint, value: bigint): void {
   if (!isRef(target)) throw new Error("only lists can be updated by index");
   const item = obj(heap, target);
+  if (item.k === "list") {
+    const slot = at(index, item.data.length, "list index out of range");
+    item.data[slot] = isRef(value) ? value : fit(value);
+    return;
+  }
   if (item.k !== "vec") throw new Error("only lists can be updated by index");
   if (isRef(value)) throw new Error("vector slots hold numbers");
   item.data[at(index, item.data.length, "vector index out of range")] = fit(value);
+}
+
+export function hwListNew(heap: Heap, n: bigint): bigint {
+  if (n < 0n || n > 100000n) throw new Error("list is too large");
+  return put(heap, { k: "list", data: Array.from({ length: Number(n) }, () => 0n) });
+}
+
+export function hwListSet(heap: Heap, target: bigint, index: bigint, value: bigint): bigint {
+  const item = obj(heap, target);
+  if (item.k !== "list") throw new Error("only lists can be updated by index");
+  if (index < 0n || index >= BigInt(item.data.length)) throw new Error("list index out of range");
+  item.data[Number(index)] = isRef(value) ? value : fit(value);
+  return target;
+}
+
+export function hwListNewFilled(heap: Heap, data: bigint[]): bigint {
+  const list = hwListNew(heap, BigInt(data.length));
+  data.forEach((n, i) => hwListSet(heap, list, BigInt(i), n));
+  return list;
 }
 
 export function hwVecNew(heap: Heap, n: bigint): bigint {
@@ -187,12 +221,18 @@ export function hwVdiv(heap: Heap, a: bigint, b: bigint): bigint {
 }
 
 export function hwEq(heap: Heap, a: bigint, b: bigint): bigint {
+  if (isNull(a) || isNull(b)) return a === b ? 1n : 0n;
   if (!isRef(a) && !isRef(b)) return a === b ? 1n : 0n;
   if (!isRef(a) || !isRef(b)) return 0n;
   const left = obj(heap, a);
   const right = obj(heap, b);
   if (left.k !== right.k) return 0n;
   if (left.k === "str" && right.k === "str") return left.s === right.s ? 1n : 0n;
+  if (left.k === "list" && right.k === "list") {
+    if (left.data.length !== right.data.length) return 0n;
+    for (let i = 0; i < left.data.length; i++) if (hwEq(heap, left.data[i], right.data[i]) === 0n) return 0n;
+    return 1n;
+  }
   if (left.k === "vec" && right.k === "vec") {
     if (left.data.length !== right.data.length) return 0n;
     for (let i = 0; i < left.data.length; i++) if (left.data[i] !== right.data[i]) return 0n;
@@ -220,7 +260,7 @@ export function hwSealFilled(heap: Heap, fields: { name: string; v: bigint }[]):
   return seal;
 }
 
-export function objKind(heap: Heap, v: bigint): "str" | "vec" | "seal" {
+export function objKind(heap: Heap, v: bigint): "str" | "vec" | "list" | "seal" {
   return obj(heap, v).k;
 }
 
@@ -235,6 +275,8 @@ export function hwCall(heap: Heap, name: string, args: bigint[]): bigint {
     hwSetIndex(heap, args[0], args[1], args[2]);
     return 0n;
   }
+  if (name === "xaert_list_new") return hwListNew(heap, args[0]);
+  if (name === "xaert_list_set") return hwListSet(heap, args[0], args[1], args[2]);
   if (name === "xaert_vec_new") return hwVecNew(heap, args[0]);
   if (name === "xaert_vec_set") return hwVecSet(heap, args[0], args[1], args[2]);
   if (name === "xaert_seal_new") return hwSealNew(heap, args[0]);

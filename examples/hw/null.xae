@@ -1,0 +1,9 @@
+say null
+say null == null
+say null == 0
+say not null
+say null or 5
+say null and 7
+if null { say 1 } else { say 0 }
+fn z() { return null }
+say z()

@@ -100,7 +100,7 @@ describe("x86-64 box", () => {
   });
 
   it("refuses programs outside the integer subset", () => {
-    const refused = compileMachine("say [1, 2]\n");
+    const refused = compileMachine("say 1 is number\n");
     assert.equal(refused.ok, false);
     const range = compileMachine("for i in items { say i }\n");
     assert.equal(range.ok, false);
@@ -302,6 +302,29 @@ describe("x86-64 box", () => {
     }
     assert.deepEqual(reference("fn s(step) {\n  let t = 0\n  for i in range(0, 4, step) {\n    t = t + 1\n  }\n  return t\n}\nsay s(0)\n"), { error: "range() step cannot be 0" });
     assert.deepEqual(runKernel("fn s(n, step) {\n  let t = 0\n  for i in range(0, n, step) {\n    t = t + i\n  }\n  return t\n}\n", "s", [10n, 2n]), { value: 20n });
+  });
+
+  it("reclaims a list that dies at the end of a loop", () => {
+    const source = "fn go(n) {\n  let i = 0\n  let last = 0\n  while i < n {\n    let v = [i]\n    last = v[0]\n    i = i + 1\n  }\n  return last\n}\nsay go(40000)\n";
+    assert.deepEqual(reference(source.replace("40000", "3")), { lines: ["2"] });
+    for (const target of [undefined, "arm64"] as const) {
+      const compiled = compileMachine(source, { box: false, target });
+      assert.equal(compiled.ok, true);
+      if (!compiled.ok) continue;
+      const dir = mkdtempSync(join(tmpdir(), "xae-list-"));
+      writeFileSync(join(dir, "prog.s"), compiled.asm);
+      const bin = join(dir, "prog");
+      if (target === "arm64") {
+        execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s"), runtime], { stdio: "pipe" });
+        const ran = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
+        assert.equal(ran.status, 0, ran.stderr);
+        assert.equal((ran.stdout ?? "").trim(), "39999");
+      } else {
+        const ran = linkAndRun(compiled.asm);
+        assert.equal(ran.status, 0, ran.stderr);
+        assert.equal((ran.stdout ?? "").trim(), "39999");
+      }
+    }
   });
 
   it("reclaims a vector that dies at the end of a loop", () => {

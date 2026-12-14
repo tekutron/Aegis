@@ -55,7 +55,7 @@ These are `compileMachine` failures. The program does not assemble.
 | --- | --- | --- |
 | `only safe integer literals are in this subset` | A literal is outside `±(2^53 − 1)`. | Compute it, or stay inside the shield. |
 | `operator OP is outside this hardware subset` | The operator is not `+ - * / %` or a comparison. | Rewrite it with those operators. |
-| `expression is outside the x86-64 subset` | A list, `null`, `is`, or another form the native subset does not lower. | Use `vec`, drop `null`, or run `executeJs`. |
+| `expression is outside the x86-64 subset` | `is`, an anonymous function, or another form the native subset does not lower. | Run `executeJs`, or stay inside the native list in `docs/REFERENCE.md`. |
 | `empty return is outside the x86-64 subset` | `return` with no value. | `return 0` or the value you mean. |
 | `STMT is outside the x86-64 subset` | A statement the native subset does not lower. | Stay inside the list in `docs/REFERENCE.md`. |
 | `for expects range()` | `for` is not walking a `range` call. | Write `for i in range(...)`. |

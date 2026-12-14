@@ -56,18 +56,17 @@ Done: text, `vec`, `seal`, `guard` with and without a message, and `for i in ran
 
 A value that dies is returned to a free list inside the same 1 MiB buffer. A loop that builds a temporary `vec` and drops it each pass can run longer than the buffer. Values that are still held, together, still have to fit. Past that the runtime still stops with `out of memory`.
 
+Done since the heap reclaim: UTF-8 text (`len` counts code points), the bracket list `[1, 2]` as its own value (`say` prints `[1, 2, 3]`, distinct from `vec`), and `null`. `null` is false in `if`, `while`, and `guard`. `null == null` is 1. `null == 0` is 0. Zero is still false here.
+
 Left, in this order:
 
-1. The bracket list `[1, 2]`. It is still outside this subset. `vec` is the packed vector.
-2. A real PTX device. `runKernel` is the execution this machine can check. Guard and a runtime step are in the instruction list; they are not launched on a GPU here.
-3. Full-language truth. This subset treats zero as false, matching its own `if` and `while`. The rest of Xae treats only `false` and `null` as false, so `guard 0` fails here and would pass there.
+1. A real PTX device. `runKernel` is the execution this machine can check. Guard and a runtime step are in the instruction list; they are not launched on a GPU here.
+2. Full-language truth for zero. This subset treats zero as false, matching its own `if` and `while`. The rest of Xae treats only `false` and `null` as false, so `guard 0` fails here and would pass there.
 
 Known bugs:
 
-- Comparisons and `guard` do not see `null`. There is no `null` in this subset.
+- A function parameter is shielded as an integer unless the body indexes it, reads a field, or stores it in a list. `fn id(v) { return v }` still traps on a pointer.
 
 The argument-register bug is fixed. A recursive call no longer reads its first argument from a caller-saved register after the call returns. `fib(10)` is 55 on x86-64 and on AArch64, and `fib(32)` is 2178309. The speed of that function, and of the integer sum, is recorded in `docs/LAYER0.md`.
 
-Native text is UTF-8. `len` counts code points. `examples/hw/utf8.xae` covers `café` and `你` on both CPUs.
-
-Next step after this save point: the bracket list `[1, 2]`, then `null`.
+`examples/hw/utf8.xae`, `examples/hw/list.xae`, and `examples/hw/null.xae` cover text, lists, and `null` on both CPUs.

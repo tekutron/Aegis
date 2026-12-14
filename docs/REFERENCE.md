@@ -2,8 +2,8 @@
 
 Xae is pronounced "zay". This file is the language an AI should program against. Two runners accept that language today.
 
-- The full language runs through `executeJs` (and the studio). Lists, `null`, `is`, and code points above 255 work here.
-- The native subset runs through `compileMachine` to x86-64 or Linux AArch64. It is integers, booleans, text of code points 0 through 255, `vec`, `seal`, `guard`, `range`, and `extern fn`. Anything else is a compile error. See the section "Native subset".
+- The full language runs through `executeJs` (and the studio). `is` works here.
+- The native subset runs through `compileMachine` to x86-64 or Linux AArch64. It is integers, booleans, UTF-8 text, `[1, 2]` lists, `null`, `vec`, `seal`, `guard`, `range`, and `extern fn`. Anything else is a compile error. See the section "Native subset".
 
 Examples under `examples/` are executed by the test suite. The expected lines are the matching `.out` file.
 
@@ -84,7 +84,7 @@ In the full language, numbers are JavaScript numbers. Overflow becomes non-finit
 Truth is not the same in the two runners.
 
 - Full language: only `false` and `null` are false. `0` is true. `guard 0` passes.
-- Native subset: `0` is false, the same test `if` and `while` use. There is no `null`. `guard 0` fails.
+- Native subset: `0` and `null` are false, the same test `if`, `while`, and `guard` use. `guard 0` fails. `examples/hw/null.xae` prints `null`, `1`, `0`, `1`, `5`, `null`, and `0`.
 
 `examples/lang/truth.xae` prints:
 
@@ -111,11 +111,11 @@ café
 ab
 ```
 
-`你` is one code unit there, and it is illegal in the native subset.
+`你` is one code unit there. The native machine agrees on these examples because each character is one code point.
 
 ## Lists
 
-`[1, 2, 3]` is a list. It runs in the full language and is still outside the native subset (`expression is outside the x86-64 subset`).
+`[1, 2, 3]` is a list. It runs in the full language and on the native machine. `vec` stays the packed vector of numbers. A list may hold numbers, text, and other values. `==` compares items. `examples/hw/list.xae` is the native run of the same program.
 
 `examples/lang/list.xae` prints:
 
@@ -263,6 +263,6 @@ A proposal is emitted only after a small checker proves it has the same result f
 
 ## Native subset, in one list
 
-In: integers inside the shield, `true` / `false` as `1` / `0`, `and` / `or` / `not`, text of bytes, `vec`, `seal`, `len`, index and update, `guard`, `if` / `while` / `for` / `range`, functions, `say`, `extern fn` after `permit foreign`.
+In: integers inside the shield, `true` / `false` as `1` / `0`, `and` / `or` / `not`, UTF-8 text, `[1, 2]` lists, `null`, `vec`, `seal`, `len`, index and update, `guard`, `if` / `while` / `for` / `range`, functions, `say`, `extern fn` after `permit foreign`.
 
-Out: `[1, 2]`, `null`, `is`, anonymous functions, and anything the message names `outside the x86-64 subset`.
+Out: `is`, anonymous functions, and anything the message names `outside the x86-64 subset`.

@@ -10,6 +10,8 @@
 #define STR 1
 #define VEC 2
 #define SEAL 3
+#define LIST 4
+#define NIL 5
 #define SAFE 9007199254740991LL
 
 static unsigned char heap[1 << 20] __attribute__((aligned(16)));
@@ -110,6 +112,10 @@ static void release(int64_t v) {
     Field *fs = fields(h);
     for (int64_t i = 0; i < h->n; i++) release(fs[i].value);
   }
+  if (h->kind == LIST) {
+    int64_t *data = vec_data(h);
+    for (int64_t i = 0; i < h->n; i++) release(data[i]);
+  }
   recycle(h);
 }
 
@@ -171,6 +177,22 @@ static void show(int64_t v, int nested, char *out, size_t cap) {
     append(out, cap, "]");
     return;
   }
+  if (h->kind == NIL) {
+    append(out, cap, "null");
+    return;
+  }
+  if (h->kind == LIST) {
+    append(out, cap, "[");
+    int64_t *data = vec_data(h);
+    char nested_buf[1024];
+    for (int64_t i = 0; i < h->n; i++) {
+      if (i) append(out, cap, ", ");
+      show(data[i], 1, nested_buf, sizeof nested_buf);
+      append(out, cap, nested_buf);
+    }
+    append(out, cap, "]");
+    return;
+  }
   if (h->kind == SEAL) {
     append(out, cap, "seal {");
     Field *fs = fields(h);
@@ -205,7 +227,7 @@ int64_t xaert_say(int64_t v) {
 int64_t xaert_len(int64_t v) {
   if (!is_ref(v)) die("len() expects text, a list, a vector, or a tensor");
   Head *h = raw(v);
-  if (h->kind != STR && h->kind != VEC) die("len() expects text, a list, a vector, or a tensor");
+  if (h->kind != STR && h->kind != VEC && h->kind != LIST) die("len() expects text, a list, a vector, or a tensor");
   return h->n;
 }
 
@@ -216,6 +238,10 @@ int64_t xaert_index(int64_t obj, int64_t i) {
   Head *h = raw(obj);
   if (h->kind == VEC) {
     int64_t slot = at(i, h->n, "vector index out of range");
+    return vec_data(h)[slot];
+  }
+  if (h->kind == LIST) {
+    int64_t slot = at(i, h->n, "list index out of range");
     return vec_data(h)[slot];
   }
   if (h->kind == STR) {
@@ -235,11 +261,42 @@ int64_t xaert_index(int64_t obj, int64_t i) {
 }
 
 int64_t xaert_set_index(int64_t obj, int64_t i, int64_t value) {
-  Head *h = head(obj, VEC);
+  if (!is_ref(obj)) die("only lists can be updated by index");
+  Head *h = raw(obj);
+  if (h->kind == LIST) {
+    int64_t slot = at(i, h->n, "list index out of range");
+    int64_t *data = vec_data(h);
+    int64_t next = is_ref(value) ? value : fit128(value);
+    release(data[slot]);
+    data[slot] = xaert_retain(next);
+    return 0;
+  }
+  if (h->kind != VEC) die("only lists can be updated by index");
   if (is_ref(value)) die("vector slots hold numbers");
   int64_t slot = at(i, h->n, "vector index out of range");
   vec_data(h)[slot] = fit128(value);
   return 0;
+}
+
+int64_t xaert_list_new(int64_t n) {
+  if (n < 0 || n > 100000) die("list is too large");
+  Head *h = bump(sizeof(Head) + (size_t)n * sizeof(int64_t));
+  h->kind = LIST;
+  h->n = n;
+  memset(vec_data(h), 0, (size_t)n * sizeof(int64_t));
+  return tag(h);
+}
+
+int64_t xaert_list_set(int64_t obj, int64_t i, int64_t value) {
+  if (!is_ref(obj)) die("only lists can be updated by index");
+  Head *h = raw(obj);
+  if (h->kind != LIST) die("only lists can be updated by index");
+  if (i < 0 || i >= h->n) die("list index out of range");
+  int64_t *data = vec_data(h);
+  int64_t next = is_ref(value) ? value : fit128(value);
+  release(data[i]);
+  data[i] = next;
+  return obj;
 }
 
 int64_t xaert_vec_new(int64_t n) {
@@ -400,6 +457,11 @@ int64_t xaert_eq(int64_t a, int64_t b) {
   if (ha->kind == STR) return strcmp(str_data(ha), str_data(hb)) == 0;
   if (ha->kind == VEC) {
     for (int64_t i = 0; i < ha->n; i++) if (vec_data(ha)[i] != vec_data(hb)[i]) return 0;
+    return 1;
+  }
+  if (ha->kind == NIL) return 1;
+  if (ha->kind == LIST) {
+    for (int64_t i = 0; i < ha->n; i++) if (!xaert_eq(vec_data(ha)[i], vec_data(hb)[i])) return 0;
     return 1;
   }
   Field *fa = fields(ha);

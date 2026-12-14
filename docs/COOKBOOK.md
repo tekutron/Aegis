@@ -45,7 +45,7 @@ say "ab"[-1]
 
 prints `ab`, `2`, `b`.
 
-Full language, code points the native subset rejects (`examples/lang/text.xae`):
+The same characters in the full language (`examples/lang/text.xae`):
 
 ```
 say "café"
@@ -73,9 +73,9 @@ say s.a
 
 `v + 1` is `vec [10, 3, 4]`. `s.a` is `5`. Adding a field that was not in the seal stops with `can't add 'name' — the seal is closed`.
 
-## A list, full language only
+## A list
 
-`examples/lang/list.xae` uses `[1, 2, 3]`. The native compiler rejects that form. Use `vec` until lists are lowered.
+`examples/hw/list.xae` is `[1, 2, 3]` on the native machine. `say` prints `[1, 2, 3]`, then `3`, `1`, and `[9, 2, 3]` after the update. `vec` is still the packed vector. `examples/hw/null.xae` prints `null`. `null` is false in `if`, `while`, and `guard`. `0` is still false on this machine.
 
 ## Calling C
 

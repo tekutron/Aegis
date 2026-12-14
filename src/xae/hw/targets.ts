@@ -61,6 +61,8 @@ function aprint(fn: FnEmit): string {
     else if (insn.op === "load") lines.push(`ldr x0, ${amem(insn.slot)}`);
     else if (insn.op === "shield") lines.push(...ashield());
     else if (insn.op === "lit") lines.push(`adrp x0, .Lxae_s${insn.id}`, `add x0, x0, :lo12:.Lxae_s${insn.id}`, "ldr x10, =18014398509481984", "orr x0, x0, x10");
+    else if (insn.op === "nul") lines.push("adrp x0, .Lxae_null", "add x0, x0, :lo12:.Lxae_null", "ldr x10, =18014398509481984", "orr x0, x0, x10");
+    else if (insn.op === "not") lines.push("mov x8, x0", "adrp x9, .Lxae_null", "add x9, x9, :lo12:.Lxae_null", "ldr x10, =18014398509481984", "orr x9, x9, x10", "cmp x8, #0", "cset x0, eq", "cmp x8, x9", "cset x9, eq", "orr x0, x0, x9");
     else if (insn.op === "sym") lines.push(`adrp x0, .Lxae_n${insn.id}`, `add x0, x0, :lo12:.Lxae_n${insn.id}`);
     else if (insn.op === "store") {
       if (insn.dyn) lines.push("asr x10, x0, #54", "cmp x10, #1", "b.eq 1f", ...ashield(), "1:");
@@ -105,7 +107,7 @@ function aprint(fn: FnEmit): string {
     }
     else if (insn.op === "label") lines.push(`${insn.name}:`);
     else if (insn.op === "jmp") lines.push(`b ${insn.name}`);
-    else if (insn.op === "jz") lines.push(`cbz x0, ${insn.name}`);
+    else if (insn.op === "jz") lines.push(`cbz x0, ${insn.name}`, "adrp x9, .Lxae_null", "add x9, x9, :lo12:.Lxae_null", "ldr x10, =18014398509481984", "orr x9, x9, x10", "cmp x0, x9", `b.eq ${insn.name}`);
     else if (insn.op === "trap") lines.push("b xae_overflow");
     else if (insn.op === "pcount") {
       const mem = amem(insn.slot);
@@ -195,6 +197,10 @@ export function assembleArm64(image: Image): string {
     "  .quad 9007199254740991",
     ".Lxae_lo:",
     "  .quad -9007199254740991",
+    ".balign 8",
+    ".Lxae_null:",
+    "  .quad 5",
+    "  .quad 0",
     ...image.strs.flatMap((text, i) => [".balign 8", `.Lxae_s${i}:`, "  .quad 1", `  .quad ${textPoints(text)}`, `  .asciz "${gasText(text)}"`]),
     ...image.names.flatMap((text, i) => [`.Lxae_n${i}:`, `  .asciz "${gasText(text)}"`]),
     ".text",
@@ -226,6 +232,7 @@ function pprint(fn: FnEmit): string {
     "  .reg .b64 %a;",
     `  .reg .b64 %s<${Math.max(8, fn.locals + fn.scratch + 8)}>;`,
     "  .reg .pred %p0;",
+    "  .reg .pred %p1;",
   ];
   for (let i = 0; i < fn.params; i++) lines.push(`  mov.b64 %s${i}, %p${i};`);
   const slot = (n: number) => `%s${n}`;
@@ -234,6 +241,8 @@ function pprint(fn: FnEmit): string {
     else if (insn.op === "load") lines.push(`  mov.b64 %a, ${slot(insn.slot)};`);
     else if (insn.op === "shield") lines.push(...pshield("%a").map((l) => `  ${l}`));
     else if (insn.op === "lit" || insn.op === "sym") lines.push(`  mov.b64 %a, ${insn.id};`);
+    else if (insn.op === "nul") lines.push("  mov.b64 %a, 18014398509481984;");
+    else if (insn.op === "not") lines.push("  setp.eq.s64 %p0, %a, 0;", "  setp.eq.s64 %p1, %a, 18014398509481984;", "  or.pred %p0, %p0, %p1;", "  selp.b64 %a, 1, 0, %p0;");
     else if (insn.op === "store") {
       if (!insn.proven && !insn.ref) lines.push(...pshield("%a").map((l) => `  ${l}`));
       lines.push(`  mov.b64 ${slot(insn.slot)}, %a;`);
@@ -270,7 +279,7 @@ function pprint(fn: FnEmit): string {
     }
     else if (insn.op === "label") lines.push(`${insn.name}:`);
     else if (insn.op === "jmp") lines.push(`  bra ${insn.name};`);
-    else if (insn.op === "jz") lines.push("  setp.eq.s64 %p0, %a, 0;", `  @%p0 bra ${insn.name};`);
+    else if (insn.op === "jz") lines.push("  setp.eq.s64 %p0, %a, 0;", `  @%p0 bra ${insn.name};`, "  setp.eq.s64 %p0, %a, 18014398509481984;", `  @%p0 bra ${insn.name};`);
     else if (insn.op === "trap") lines.push("  trap;");
     else if (insn.op === "pcount") lines.push(`  bra ${insn.slow};`);
     else if (insn.op === "stepsum") {

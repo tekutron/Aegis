@@ -81,4 +81,4 @@ Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/hea
 
 ## What is not native yet
 
-The hardware subset does not yet lower lists written as `[1, 2]`, code points above 255, `null`, or `is`. Those run on the full-language interpreter. `docs/LAYER1.md` lists what the native values layer still owes. A macOS Mach-O target and a Metal path are not in the tree yet.
+The hardware subset lowers UTF-8 text, lists written as `[1, 2]`, and `null`. `is` still runs on the full-language interpreter. `docs/LAYER1.md` lists what the native values layer still owes. A macOS Mach-O target and a Metal path are not in the tree yet. Zero is still false on the native machine. `null` is false too.
