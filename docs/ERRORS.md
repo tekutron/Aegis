@@ -30,7 +30,7 @@ The message text is what the compiler or the runtime raises. The native column i
 | Message | Cause | Fix |
 | --- | --- | --- |
 | `'name' is not defined` | The name was never bound. | Introduce it with `let`, or call a real builtin. |
-| `'name' is not defined — use let` | Assignment to a new name. | Write `let name = ...` first. |
+| `'name' is not defined — use let` | An assignment reached a name that is not in scope. A source line `name = expr` binds a new name, so this is not that line. | Bind it in the block that uses it. |
 | `can't reassign builtin 'name'` | Assignment to `len` or another builtin. | Use a different name. |
 | `'name' is already declared in this scope` | A second `let` or `fn` uses the same name. | Rename one, or assign instead of `let`. |
 | `NAME() expects N argument(s), got M` | Wrong arity. | Pass the number of arguments the message says. |

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { Proposal } from "./hw/box.ts";
+import { resetBox, setBoxBytes } from "./hw/magic-box.ts";
 import { cHeader, compileMachine, reference, runKernel } from "./hw/machine.ts";
 
 const runtime = join(process.cwd(), "src/xae/hw/heap.c");
@@ -474,6 +475,25 @@ describe("x86-64 box", () => {
     if (!liar.ok) return;
     assert.match(liar.asm, /add\.s64/);
     assert.ok(liar.trace.some((row) => row.path === "rolled-back"));
+  });
+
+  it("keeps the ordinary program when the sealed artifact does not match", () => {
+    const source = "fn sum(n) {\n  let s = 0\n  let i = 0\n  while i < n {\n    s = s + i\n    i = i + 1\n  }\n  return s\n}\nsay sum(10)\n";
+    const off = compileMachine(source, { box: false });
+    setBoxBytes(Uint8Array.from([0, 1, 2, 3]));
+    try {
+      const bad = compileMachine(source);
+      assert.equal(off.ok && bad.ok, true);
+      if (!off.ok || !bad.ok) return;
+      const plain = execute(off.asm);
+      const boxed = execute(bad.asm);
+      assert.equal(plain.status, 0);
+      assert.equal(boxed.status, 0);
+      assert.equal(boxed.stdout, plain.stdout);
+      assert.equal(bad.trace.some((row) => row.path === "committed"), false);
+    } finally {
+      resetBox();
+    }
   });
 
   it("emits an Apple arm64 Mach-O object", () => {

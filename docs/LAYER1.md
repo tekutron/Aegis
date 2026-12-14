@@ -71,4 +71,6 @@ The argument-register bug is fixed. A recursive call no longer reads its first a
 
 `examples/hw/utf8.xae`, `examples/hw/list.xae`, and `examples/hw/null.xae` cover text, lists, and `null` on both Linux CPUs.
 
-`compileMachine(source, { target: "aarch64-macos" })` prints the same program as an Apple arm64 Mach-O listing. This machine checks the object with `llvm-objdump` and `llvm-readobj` and links it with `ld64.lld`. It does not run it. The commands that do run it are in `docs/MACOS.md`. Metal is not in this tree.
+`compileMachine(source, { target: "aarch64-macos" })` prints the same program as an Apple arm64 Mach-O listing. This machine checks the object with `llvm-objdump` and `llvm-readobj` and links it with `ld64.lld`. It does not run it. The commands that do run it are in `docs/MACOS.md`.
+
+`target: "metal"` prints MSL for an integer function. The inference kernels and the Mac build are in `docs/MACOS_GPU.md`. This machine ran those kernels on the CPU. It did not run a Metal device.

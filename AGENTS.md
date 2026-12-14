@@ -53,6 +53,7 @@ console.log(compileMachine(src, { box: false, target: "x64" }).ok);
 | `"arm64"` | Linux AArch64 assembly. `aarch64-linux-gnu-gcc -static`, then `qemu-aarch64-static`. |
 | `"aarch64-macos"` | Apple arm64 Mach-O assembly. That string is the `--target aarch64-macos` name. There is no separate command-line flag. Assemble, link, and ad-hoc sign it with the commands in `docs/MACOS.md`. |
 | `"ptx"` | PTX text for sm_75. Nothing here loads it onto a GPU. `runKernel` runs the same instruction list on the CPU. |
+| `"metal"` | Metal Shading Language for an integer function, plus the inference kernels in `src/xae/hw/infer.metal`. No Metal device is linked into Node, so `runKernel` runs the CPU kernels. The Mac build is in `docs/MACOS_GPU.md`. |
 
 `box` defaults to on. `box: false` skips the predictor and emits the ordinary program. There is no command-line `--target` flag. Pass `target: "aarch64-macos"` to `compileMachine`.
 
@@ -70,6 +71,7 @@ Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/hea
 | `docs/REFERENCE.md` | What a program may say |
 | `docs/LAYER0.md`, `docs/LAYER1.md` | Save points for the native machine and the values on it |
 | `docs/MACOS.md` | The Mac commands for the arm64 Mach-O listing |
+| `docs/MACOS_GPU.md` | The Mac commands for the Metal kernels, and what this tree did not run |
 | `examples/` | Programs the suite executes |
 | `bench/` | The cross-language timings |
 
@@ -77,10 +79,11 @@ Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/hea
 
 - New branches match `cursor/<name>-8c47`, lowercase.
 - Update `docs/REFERENCE.md`, `docs/ERRORS.md`, and `examples/` in the same change as the feature. The suite runs the examples.
-- The predictor stays sealed. Docs may say how to turn it on and off, and that a commit happens only after the checker proves the proposal, with rollback otherwise. They do not describe how a proposal is chosen.
+- The canonical source form omits `fn`, `let`, and a final `return`. `format(source)` prints it. `format(source, "human")` puts those words back. Both forms parse. `docs/SYNTAX.md` is the measurement.
+- The predictor stays sealed. The artifact is `src/xae/hw/box.wasm`. The loader checks its sha256. A missing file or a wrong hash keeps the ordinary program, the same result as `box: false`. A proposal is kept only after the checker proves it, and a rejected proposal is rolled back. Docs do not describe how a proposal is chosen.
 - Integer programs stay free of the heap runtime.
 - The 53-bit shield is `±(2^53 − 1)`. Overflow and division by zero trap. Do not make integers wrap.
 
 ## What is not native yet
 
-The hardware subset lowers UTF-8 text, lists written as `[1, 2]`, `null`, and an Apple arm64 Mach-O listing (`target: "aarch64-macos"`). `is` still runs on the full-language interpreter. `docs/LAYER1.md` lists what the native values layer still owes. A Metal path is not in the tree yet. Zero is still false on the native machine. `null` is false too. Run the Mach-O file on a Mac with the commands in `docs/MACOS.md`.
+The hardware subset lowers UTF-8 text, lists written as `[1, 2]`, `null`, an Apple arm64 Mach-O listing (`target: "aarch64-macos"`), and Metal kernels (`target: "metal"`). `is` still runs on the full-language interpreter. `docs/LAYER1.md` lists what the native values layer still owes. The Metal shaders were not compiled or run on a device here. The Mac commands are in `docs/MACOS.md` and `docs/MACOS_GPU.md`. Zero is still false on the native machine. `null` is false too.

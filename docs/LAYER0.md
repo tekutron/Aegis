@@ -4,7 +4,7 @@ Xae (pronounced "zay") is the everything language at lightspeed. This layer is t
 
 ## The box
 
-The magic box sits between a fragment of a program and the bytes we keep. It is sealed. Its parameters are produced by a build-time search and shipped as `src/xae/hw/magic-box.seal.json`. How it chooses a proposal is not part of this surface.
+The magic box sits between a fragment of a program and the bytes we keep. It is sealed. The artifact is `src/xae/hw/box.wasm`. The loader checks its sha256 before use. The boundary of that file is `src/xae/hw/INTERFACE.md`. If the file is missing or the hash does not match, the compiler keeps the ordinary program, the same result as `box: false`. How a proposal is chosen is not part of this surface.
 
 The boundary is one function, `seal`:
 
@@ -83,6 +83,26 @@ Layer 1 can take this as the bottom of the language. It needs three things from 
 ## Speed, measured with hyperfine
 
 `bench/run.sh` builds the same three programs in Xae, C (`gcc -O2`), Rust (`rustc -C opt-level=2`, overflow checks on, and for the sum also off), and Go, and times them with hyperfine on x86-64. `N` is an environment variable. The Xae programs read it with `extern fn readn()`, so the compiler cannot fold it. The numbers below are means from this machine (`--shell=none`). The sum used 10 runs. Primes and `fib` used 5.
+
+Hyperfine times the whole process. A box-on run is often under a millisecond, so process startup is a large part of that number. Those times are not the sealed-repo in-process numbers. `bench/timefn.c` clocks only the compiled function, after one warmup call, and divides by `REPS`.
+
+A later smoke on this machine, hyperfine `--shell=none`, 10 runs, whole process:
+
+| Program | Box on | Box off |
+| --- | ---: | ---: |
+| sum, N = 130000000 | 0.848 ± 0.094 ms | 17.403 ± 0.182 ms |
+| primes, N = 200000 | 1.300 ± 0.058 ms | 20.413 ± 0.155 ms |
+| fib, N = 32 | 0.735 ± 0.175 ms | 10.795 ± 0.577 ms |
+
+The answers match on both sides: sum is 8449999935000000, primes is 17984, fib is 2178309.
+
+`bench/timefn.c` on the same functions, after one warmup call, averaged over repeated calls inside one process (five processes). This is the compiled function only, so it can be set next to an in-process number. It is not the hyperfine column above.
+
+| Program | Box on | Box off |
+| --- | ---: | ---: |
+| sum, N = 130000000 | 0.003 µs | 16.38 ms |
+| primes, N = 200000 | 0.460 ms | 19.14 ms |
+| fib, N = 32 | 0.035 µs | 9.43 ms |
 
 Sum of `0 .. N` for `N = 130000000`. "Before" is the compiler at the Layer 1 round 2 commit, on this machine. "Loop" is this round with the box off. "Box" is this round with the box on.
 

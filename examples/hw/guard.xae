@@ -1,6 +1,5 @@
-fn need(n) {
+need(n) {
   guard n > 0 : "need n"
-  return n
+  n
 }
-
 say need(4)

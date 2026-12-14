@@ -3,6 +3,9 @@
 Xae (pronounced "zay") is the language. Start here, then open the doc that matches the task.
 
 - docs/REFERENCE.md — grammar, types, every keyword, errors that change meaning, and a runnable example for each feature
+- docs/SYNTAX.md — the canonical compact form, the token counts, and the `XAIR` bytes
+- docs/MACOS.md — assemble and sign the arm64 Mach-O listing
+- docs/MACOS_GPU.md — build the Metal tool, and what was not run on a device
 - docs/COOKBOOK.md — loops, text, records, calling C, kernels
 - docs/ERRORS.md — compiler and runtime messages, the cause, and the fix
 - docs/LAYER0.md — the native machine, the sealed predictor boundary, and measured speed
@@ -11,4 +14,4 @@ Xae (pronounced "zay") is the language. Start here, then open the doc that match
 - examples/ — programs the test suite runs. A documented program that stops compiling fails the suite
 - bench/run.sh — reproducible timings against C, Rust, and Go
 
-The sealed predictor is on by default in the native compiler. Turn it off with `box: false`. A proposal is kept only after the checker proves it. A rejected proposal is rolled back and the ordinary program runs. How a proposal is chosen is not part of the language.
+The sealed predictor is on by default in the native compiler. Turn it off with `box: false`. The artifact is `src/xae/hw/box.wasm`; a missing file or a wrong sha256 is the same result as `box: false`. A proposal is kept only after the checker proves it. A rejected proposal is rolled back and the ordinary program runs. How a proposal is chosen is not part of the language.

@@ -13,6 +13,7 @@ class Parser {
   private i = 0;
   private fnDepth = 0;
   private nest = 0;
+  private scopes: Set<string>[] = [new Set()];
   private readonly tokens: Token[];
 
   constructor(tokens: Token[]) {
@@ -20,6 +21,7 @@ class Parser {
   }
 
   parse(): Stmt[] {
+    this.prebind(false);
     const stmts: Stmt[] = [];
     while (true) {
       this.skipNl();
@@ -41,6 +43,8 @@ class Parser {
     if (this.check("guard")) return this.guardStmt();
     if (this.check("permit")) return this.permitStmt();
     if (this.check("say")) return this.sayStmt();
+    if (this.looksLikeFn()) return this.compactFn();
+    if (this.peek().type === "ident" && this.lookahead(1).type === "=" && !this.known(this.peek().lexeme)) return this.bindStmt();
     if (this.check("{")) {
       const tok = this.peek();
       return { type: "block", body: this.block(), line: tok.line, col: tok.col };
@@ -86,7 +90,16 @@ class Parser {
     const name = this.consume("ident", "expected a name after let");
     this.consume("=", "expected '='");
     const expr = this.expression();
+    this.bind(name.lexeme);
     return { type: "let", name: name.lexeme, expr, line: tok.line, col: tok.col };
+  }
+
+  private bindStmt(): Stmt {
+    const name = this.advance();
+    this.consume("=", "expected '='");
+    const expr = this.expression();
+    this.bind(name.lexeme);
+    return { type: "let", name: name.lexeme, expr, line: name.line, col: name.col };
   }
 
   private externStmt(): Stmt {
@@ -99,12 +112,26 @@ class Parser {
 
   private fnStmt(): Stmt {
     const tok = this.advance();
+    return this.finishFunction(tok, true);
+  }
+
+  private compactFn(): Stmt {
+    return this.finishFunction(this.peek(), false);
+  }
+
+  private finishFunction(tok: Token, keyword: boolean): Stmt {
     const name = this.consume("ident", "expected a function name");
     const params = this.paramList();
     this.fnDepth += 1;
-    const body = this.block();
+    const body = this.block(params);
     this.fnDepth -= 1;
+    if (!keyword) this.implicitReturn(body);
     return { type: "fn", name: name.lexeme, params, body, line: tok.line, col: tok.col };
+  }
+
+  private implicitReturn(body: Stmt[]) {
+    const last = body[body.length - 1];
+    if (last?.type === "expr") body[body.length - 1] = { type: "return", expr: last.expr, line: last.line, col: last.col };
   }
 
   private ifStmt(): Stmt {
@@ -133,7 +160,7 @@ class Parser {
     const name = this.consume("ident", "expected a name after for");
     this.consume("in", "expected 'in'");
     const expr = this.expression();
-    const body = this.block();
+    const body = this.block([name.lexeme]);
     return { type: "for", name: name.lexeme, expr, body, line: tok.line, col: tok.col };
   }
 
@@ -189,9 +216,11 @@ class Parser {
     return { type: "permit", name: name.lexeme, amount: null, line: tok.line, col: tok.col };
   }
 
-  private block(): Stmt[] {
+  private block(bound: string[] = []): Stmt[] {
     this.consume("{", "expected '{'");
     this.nest += 1;
+    this.scopes.push(new Set(bound));
+    this.prebind(true);
     const stmts: Stmt[] = [];
     while (true) {
       this.skipNl();
@@ -200,8 +229,50 @@ class Parser {
       this.endStmt();
     }
     this.nest -= 1;
+    this.scopes.pop();
     this.consume("}", "expected '}'");
     return stmts;
+  }
+
+  private prebind(stopBrace: boolean) {
+    const scope = this.scopes[this.scopes.length - 1];
+    let depth = 0;
+    for (let i = this.i; i < this.tokens.length; i++) {
+      const tok = this.tokens[i];
+      if (tok.type === "{") depth++;
+      else if (tok.type === "}") {
+        if (depth === 0 && stopBrace) break;
+        depth--;
+      } else if (depth === 0 && tok.type === "let" && this.tokens[i + 1]?.type === "ident") {
+        scope.add(this.tokens[i + 1].lexeme);
+      }
+    }
+  }
+
+  private known(name: string): boolean {
+    return this.scopes.some((scope) => scope.has(name));
+  }
+
+  private bind(name: string) {
+    this.scopes[this.scopes.length - 1]?.add(name);
+  }
+
+  private looksLikeFn(): boolean {
+    if (this.peek().type !== "ident" || this.lookahead(1).type !== "(") return false;
+    let depth = 0;
+    for (let i = 1; ; i++) {
+      const tok = this.lookahead(i);
+      if (tok.type === "eof") return false;
+      if (tok.type === "(") depth++;
+      else if (tok.type === ")") {
+        depth--;
+        if (depth === 0) {
+          let j = i + 1;
+          while (this.lookahead(j).type === "newline" || this.lookahead(j).type === "semi") j++;
+          return this.lookahead(j).type === "{";
+        }
+      }
+    }
   }
 
   private paramList(): string[] {

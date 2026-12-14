@@ -9,12 +9,12 @@ Short programs for the jobs that come up first. Each one matches a file under `e
 `examples/hw/range.xae` is the same walk with `for`:
 
 ```
-fn total(n) {
-  let t = 0
+total(n) {
+  t = 0
   for i in range(n) {
     t = t + i
   }
-  return t
+  t
 }
 ```
 
@@ -25,9 +25,9 @@ fn total(n) {
 `examples/hw/guard.xae`:
 
 ```
-fn need(n) {
+need(n) {
   guard n > 0 : "need n"
-  return n
+  n
 }
 ```
 
@@ -62,11 +62,11 @@ prints `café`, `4`, `1`.
 ## A vector and a record
 
 ```
-let v = vec [1, 2, 3]
+v = vec [1, 2, 3]
 v[0] = 9
 say v + 1
 
-let s = seal {a: 1, b: "z"}
+s = seal {a: 1, b: "z"}
 s.a = 5
 say s.a
 ```
@@ -103,13 +103,13 @@ The other direction is `cHeader(source)`, which prints `int64_t xae_name(...)` p
 `runKernel` takes the source of a function, the function name, and the arguments.
 
 ```
-fn first() {
-  let v = vec [4, 5]
-  return v[0]
+first() {
+  v = vec [4, 5]
+  v[0]
 }
 ```
 
-`runKernel(source, "first", [])` is `{ value: 4n }`. The same source with `target: "ptx"` is a PTX listing. It is not launched on a device in this tree. The CPU execution is the one the tests check.
+`runKernel(source, "first", [])` is `{ value: 4n }`. The same source with `target: "ptx"` is a PTX listing. It is not launched on a device in this tree. `target: "metal"` is Metal Shading Language for the function, and `runKernel` still returns the CPU result. `docs/MACOS_GPU.md` builds the Metal tool. The CPU execution is the one the tests check.
 
 ## Recursion
 
