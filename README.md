@@ -1,18 +1,18 @@
-# Aegis Programming
+# Xae Programming
 
 The language is Xae (pronounced "zay"). `llms.txt` points at the reference, the cookbook, and the error list.
 
-Aegis is a programming language that compiles to a sealed core. A `guard` is a shield. If the core can prove it, the check is erased and costs nothing. If the core can prove it is false, the program is refused before it runs. If neither can be proved, the shield stays and stops the program on that line.
+Xae is a programming language that compiles to a sealed core. A `guard` is a shield. If the core can prove it, the check is erased and costs nothing. If the core can prove it is false, the program is refused before it runs. If neither can be proved, the shield stays and stops the program on that line.
 
 Effects stay shut. `clock` and `roll` do nothing until a `permit` opens them. Integers trap on overflow instead of wrapping. A `seal` cannot grow new fields.
 
-The studio lexes, compiles, and runs Aegis in the browser. Nothing is sent to a server.
+The studio lexes, compiles, and runs Xae in the browser. Nothing is sent to a server.
 
 Licensed under the [MIT License](LICENSE).
 
 ## A program
 
-```aegis
+```xae
 fn transfer(balance, amount) {
   guard balance is number
   guard amount is number
@@ -34,7 +34,7 @@ A `for` over `range` compiles to a JavaScript loop, which the machine can optimi
 
 Vectors are packed numbers. They are the working type for a small model and for a layout.
 
-```aegis
+```xae
 let x = vec [1, 0, 1]
 let w = vec [1, -2, 1]
 say relu(dot(w, x))
@@ -48,7 +48,7 @@ say lerp(start, end, 0.5)
 
 A tensor is one contiguous buffer, rank 1 to 4:
 
-```aegis
+```xae
 let w = tensor([2, 2], [1, 2, 3, 4], "f32")
 say matmul(w, w)
 ```
@@ -63,13 +63,13 @@ A vector literal compiles to one template and is copied when it runs, so a later
 
 A transformer step is `attention`, then `rmsnorm`, then a `gelu` layer, then `matmul`. Those kernels exist, and so do a byte-pair tokenizer, one training step, a weight file, and an async GPU matmul. The studio example named Model is one attention step on two tokens, which is the shape, not a language model. `initModel` and `step` are a tiny next-token loop, not a trained transformer.
 
-The loops live in [src/aegis/port/numeric.c](src/aegis/port/numeric.c). That file is the portable core: `gcc -O2` builds the native port, and the same source is compiled to WebAssembly for the studio. Dot, matmul, rmsnorm, silu, gelu, softmax, attention, and the training step run there when the module loads, and on the JavaScript loops when it does not. Weights allocated for a profile sit in the wasm arena, so a step does not copy them. Scalar programs also lower to C through `emitC`. The rest of a program still runs as JavaScript, because that is the machine the studio has. When a counted loop cannot overflow a safe integer, the compiler emits a raw add and the check stays on the path that can.
+The loops live in [src/xae/port/numeric.c](src/xae/port/numeric.c). That file is the portable core: `gcc -O2` builds the native port, and the same source is compiled to WebAssembly for the studio. Dot, matmul, rmsnorm, silu, gelu, softmax, attention, and the training step run there when the module loads, and on the JavaScript loops when it does not. Weights allocated for a profile sit in the wasm arena, so a step does not copy them. Scalar programs also lower to C through `emitC`. The rest of a program still runs as JavaScript, because that is the machine the studio has. When a counted loop cannot overflow a safe integer, the compiler emits a raw add and the check stays on the path that can.
 
 `saveModel` and `loadModel` write a little-endian checkpoint (`AGCK`). `saveTensor` and `loadTensor` write a packed bundle (`AGWT`). Both need `permit files`, and the host must grant a directory. The program cannot leave that directory.
 
-Large f32 matmuls have an async batch entry, `gpuGemmBatch` / `coreGemmF32`. It uses WebGPU when a probe has succeeded and the product is large enough, and the same f32 loops otherwise. A synchronous Aegis program does not wait on the GPU. `foreign("dot", ...)` and the other names in that table are the only foreign calls, and they need `permit foreign`. The table is fixed. It does not load a library.
+Large f32 matmuls have an async batch entry, `gpuGemmBatch` / `coreGemmF32`. It uses WebGPU when a probe has succeeded and the product is large enough, and the same f32 loops otherwise. A synchronous Xae program does not wait on the GPU. `foreign("dot", ...)` and the other names in that table are the only foreign calls, and they need `permit foreign`. The table is fixed. It does not load a library.
 
-```aegis
+```xae
 let text = "to be or not to be"
 let vocab = trainVocab(text, 8)
 let ids = encode(vocab, text)
@@ -79,14 +79,14 @@ say step(model, ids)
 
 `trainVocab` learns byte-pair merges. `encode` and `decode` use that vocab. `initModel` builds a weight profile, and `step` runs one next-token pass and updates the weights in place. That is a training loop for a tiny model, not a trained language model.
 
-The host is the program you write. It keeps the shields, the permits, and the control flow. On Node, a program the native backend can lower is compiled to C and executed directly: loops over buffers become C loops, a proved guard is one check in front of the loop, and the step, output, depth, and range caps live in that runtime. That C compiler is written in Aegis (`src/aegis/selfhost.aegis`). The TypeScript emitter builds it once; the resulting binary compiles later programs, including itself, and its C matches the bootstrap byte for byte. TypeScript remains the bootstrap seed, the bytecode listing in the studio, and the JavaScript engine the browser uses, because the browser has no C compiler. Closures and seals stay on that JavaScript engine. A reverse-mode tape in Aegis differentiates the transformer ops, and a stacked model trains through it. The GPU stays an async door for large f32 products. A synchronous training step does not wait on it.
+The host is the program you write. It keeps the shields, the permits, and the control flow. On Node, a program the native backend can lower is compiled to C and executed directly: loops over buffers become C loops, a proved guard is one check in front of the loop, and the step, output, depth, and range caps live in that runtime. That C compiler is written in Xae (`src/xae/selfhost.xae`). The TypeScript emitter builds it once; the resulting binary compiles later programs, including itself, and its C matches the bootstrap byte for byte. TypeScript remains the bootstrap seed, the bytecode listing in the studio, and the JavaScript engine the browser uses, because the browser has no C compiler. Closures and seals stay on that JavaScript engine. A reverse-mode tape in Xae differentiates the transformer ops, and a stacked model trains through it. The GPU stays an async door for large f32 products. A synchronous training step does not wait on it.
 
 ## Values
 
 | Kind | Written as | Ask with |
 | --- | --- | --- |
 | number | `10`, `3.5` | `n is number` |
-| text | `"Aegis"` | `s is text` |
+| text | `"Xae"` | `s is text` |
 | bool | `true`, `false` | `b is bool` |
 | list | `[1, 2, 3]` | `xs is list` |
 | seal | `seal { name: "ada" }` | `row is seal` |
@@ -102,7 +102,7 @@ Only `false` and `null` are falsy. `0` and `""` still pass an `if` or a `guard`.
 
 `guard` is allowed only inside a function.
 
-```aegis
+```xae
 fn fib(n) {
   guard n is number : "fib needs a number"
   guard n >= 0 : "fib needs n >= 0"
@@ -115,7 +115,7 @@ The text after `:` is the breach message. Without it, a failed guard says `guard
 
 ## Seals
 
-```aegis
+```xae
 let vault = seal { owner: "ada", balance: 80 }
 say vault.owner
 vault.balance = 55
@@ -125,7 +125,7 @@ Field names are fixed at the seal. `vault.note = "x"` is refused. Fields are rea
 
 ## Permits
 
-```aegis
+```xae
 permit clock
 permit entropy
 
@@ -139,7 +139,7 @@ say roll(6)
 
 ## Flow
 
-```aegis
+```xae
 if n % 15 == 0 {
   say "FizzBuzz"
 } else if n % 3 == 0 {
@@ -167,7 +167,7 @@ for item in range(1, 4) {
 
 ## Layout
 
-The language lives in `src/aegis`:
+The language lives in `src/xae`:
 
 - `lexer.ts` tokens
 - `parser.ts` grammar

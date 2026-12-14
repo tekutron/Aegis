@@ -251,7 +251,7 @@ returns `{ value: 4n }`.
 
 `compileMachine(source, { target: "ptx" })` prints PTX for the same list. This tree has no device and does not load that text.
 
-The full language also has `tensor`, `matmul`, `softmax`, and the other names in `src/aegis/stdlib.ts`. Those run in the interpreter and the numeric port. They are not the native subset.
+The full language also has `tensor`, `matmul`, `softmax`, and the other names in `src/xae/stdlib.ts`. Those run in the interpreter and the numeric port. They are not the native subset.
 
 ## The predictor
 

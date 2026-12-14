@@ -1,5 +1,5 @@
 import { useMemo, useRef, type KeyboardEvent, type UIEvent } from "react";
-import { highlight } from "@/aegis";
+import { highlight } from "@/xae";
 
 const KIND: Record<string, string> = {
   keyword: "tok-keyword",
@@ -68,7 +68,7 @@ export function CodeEditor({
       <div
         ref={gutterRef}
         aria-hidden
-        className="aegis-layer w-11 shrink-0 overflow-hidden bg-surface py-4 text-right font-mono text-base leading-7 md:text-sm md:leading-6"
+        className="xae-layer w-11 shrink-0 overflow-hidden bg-surface py-4 text-right font-mono text-base leading-7 md:text-sm md:leading-6"
       >
         {lines.map((_, index) => {
           const line = index + 1;
@@ -87,7 +87,7 @@ export function CodeEditor({
         <pre
           ref={preRef}
           aria-hidden
-          className="aegis-layer pointer-events-none absolute inset-0 overflow-auto px-4 py-4 font-mono text-base leading-7 whitespace-pre md:text-sm md:leading-6"
+          className="xae-layer pointer-events-none absolute inset-0 overflow-auto px-4 py-4 font-mono text-base leading-7 whitespace-pre md:text-sm md:leading-6"
         >
           {spans.map((span, index) => (
             <span key={index} className={KIND[span.kind]}>
@@ -104,8 +104,8 @@ export function CodeEditor({
           autoCapitalize="off"
           autoCorrect="off"
           wrap="off"
-          aria-label="Aegis source"
-          className="aegis-input absolute inset-0 h-full w-full resize-none overflow-auto bg-transparent px-4 py-4 font-mono text-base leading-7 whitespace-pre text-transparent outline-none md:text-sm md:leading-6"
+          aria-label="Xae source"
+          className="xae-input absolute inset-0 h-full w-full resize-none overflow-auto bg-transparent px-4 py-4 font-mono text-base leading-7 whitespace-pre text-transparent outline-none md:text-sm md:leading-6"
         />
       </div>
     </div>

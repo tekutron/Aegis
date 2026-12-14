@@ -1,6 +1,6 @@
 # Working on Xae
 
-Xae (pronounced "zay") is the language. The git repository is Aegis. Do not rename the repository or the existing `src/aegis` paths.
+Xae (pronounced "zay") is the language. The source lives in `src/xae`. The display name used by the studio is `APP_NAME` in `src/routes/__root.tsx`, and the same word is `title` in `src/lib/og/site.json`.
 
 ## Build and test
 
@@ -11,7 +11,7 @@ Node 22 is the toolchain. Typecheck and the suite:
 npm test
 ```
 
-`npm test` runs the script tests and `src/aegis/*.test.ts`. That includes the hardware suite (x86-64 and AArch64 under QEMU) and `src/aegis/examples.test.ts`, which runs every program in `examples/`. A documented example that no longer compiles or no longer prints its `.out` file fails here.
+`npm test` runs the script tests and `src/xae/*.test.ts`. That includes the hardware suite (x86-64 and AArch64 under QEMU) and `src/xae/examples.test.ts`, which runs every program in `examples/`. A documented example that no longer compiles or no longer prints its `.out` file fails here.
 
 Native host tools used by those tests: `gcc`, `aarch64-linux-gnu-gcc`, `qemu-aarch64-static`. Benchmarks also want `rustc`, `go`, and `hyperfine`.
 
@@ -28,7 +28,7 @@ The full language, in process:
 
 ```
 node --experimental-strip-types -e '
-import { executeJs } from "./src/aegis/jsrun.ts";
+import { executeJs } from "./src/xae/jsrun.ts";
 const r = executeJs("say 1 + 1\n", []);
 console.log(r.ok, r.lines);
 '
@@ -38,7 +38,7 @@ The native subset:
 
 ```
 node --experimental-strip-types -e '
-import { compileMachine, reference } from "./src/aegis/hw/machine.ts";
+import { compileMachine, reference } from "./src/xae/hw/machine.ts";
 const src = "say 1 + 1\n";
 console.log(reference(src));
 console.log(compileMachine(src, { box: false, target: "x64" }).ok);
@@ -55,17 +55,17 @@ console.log(compileMachine(src, { box: false, target: "x64" }).ok);
 
 `box` defaults to on. `box: false` skips the predictor and emits the ordinary program. There is no command-line `--target` flag yet. Pass the option to `compileMachine`.
 
-Link a program that uses text, vectors, records, or `guard` with `src/aegis/hw/heap.c`. An integer-only program must not refer to `xaert_` and links without that file.
+Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/heap.c`. An integer-only program must not refer to `xaert_` and links without that file.
 
 ## Repo map
 
 | Path | Role |
 | --- | --- |
-| `src/aegis/lexer.ts`, `parser.ts` | The language grammar |
-| `src/aegis/compile.ts`, `vm.ts`, `jsrun.ts` | The full-language compiler and interpreters |
-| `src/aegis/stdlib.ts` | Builtins such as `len`, `range`, math, tensors |
-| `src/aegis/hw/` | Native subset: instruction list, x86-64, AArch64, PTX, heap |
-| `src/aegis/hw/machine.ts` | `compileMachine`, `reference`, `runKernel`, `cHeader` |
+| `src/xae/lexer.ts`, `parser.ts` | The language grammar |
+| `src/xae/compile.ts`, `vm.ts`, `jsrun.ts` | The full-language compiler and interpreters |
+| `src/xae/stdlib.ts` | Builtins such as `len`, `range`, math, tensors |
+| `src/xae/hw/` | Native subset: instruction list, x86-64, AArch64, PTX, heap |
+| `src/xae/hw/machine.ts` | `compileMachine`, `reference`, `runKernel`, `cHeader` |
 | `docs/REFERENCE.md` | What a program may say |
 | `docs/LAYER0.md`, `docs/LAYER1.md` | Save points for the native machine and the values on it |
 | `examples/` | Programs the suite executes |
