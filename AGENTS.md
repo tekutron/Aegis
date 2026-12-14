@@ -53,6 +53,7 @@ console.log(compileMachine(src, { box: false, target: "x64" }).ok);
 | `"arm64"` | Linux AArch64 assembly. `aarch64-linux-gnu-gcc -static`, then `qemu-aarch64-static`. |
 | `"aarch64-macos"` | Apple arm64 Mach-O assembly. That string is the `--target aarch64-macos` name. There is no separate command-line flag. Assemble, link, and ad-hoc sign it with the commands in `docs/MACOS.md`. |
 | `"ptx"` | PTX text for sm_75. Nothing here loads it onto a GPU. `runKernel` runs the same instruction list on the CPU. |
+| `"metal"` | Metal Shading Language for an integer function, plus the inference kernels in `src/xae/hw/infer.metal`. No Metal device is linked into Node, so `runKernel` runs the CPU kernels. The Mac build is in `docs/MACOS_GPU.md`. |
 
 `box` defaults to on. `box: false` skips the predictor and emits the ordinary program. There is no command-line `--target` flag. Pass `target: "aarch64-macos"` to `compileMachine`.
 
@@ -70,6 +71,7 @@ Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/hea
 | `docs/REFERENCE.md` | What a program may say |
 | `docs/LAYER0.md`, `docs/LAYER1.md` | Save points for the native machine and the values on it |
 | `docs/MACOS.md` | The Mac commands for the arm64 Mach-O listing |
+| `docs/MACOS_GPU.md` | The Mac commands for the Metal kernels, and what this tree did not run |
 | `examples/` | Programs the suite executes |
 | `bench/` | The cross-language timings |
 

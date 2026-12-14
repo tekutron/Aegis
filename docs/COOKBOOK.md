@@ -109,7 +109,7 @@ fn first() {
 }
 ```
 
-`runKernel(source, "first", [])` is `{ value: 4n }`. The same source with `target: "ptx"` is a PTX listing. It is not launched on a device in this tree. The CPU execution is the one the tests check.
+`runKernel(source, "first", [])` is `{ value: 4n }`. The same source with `target: "ptx"` is a PTX listing. It is not launched on a device in this tree. `target: "metal"` is Metal Shading Language for the function, and `runKernel` still returns the CPU result. `docs/MACOS_GPU.md` builds the Metal tool. The CPU execution is the one the tests check.
 
 ## Recursion
 

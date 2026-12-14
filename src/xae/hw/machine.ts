@@ -2,6 +2,7 @@ import { parse } from "../parser.ts";
 import type { Expr, Stmt } from "../ast.ts";
 import { fingerprint, seal, verifyInsns, type Insn, type Proposal, type SealPath } from "./box.ts";
 import { predict as magicBoxPredict } from "./magic-box.ts";
+import { assembleMetal } from "./metal.ts";
 import { assembleArm64, assembleMachO, assemblePtx } from "./targets.ts";
 import {
   hwCall,
@@ -30,7 +31,7 @@ import {
   type Heap,
 } from "./data.ts";
 
-export type HwTarget = "x64" | "arm64" | "aarch64-macos" | "ptx";
+export type HwTarget = "x64" | "arm64" | "aarch64-macos" | "ptx" | "metal";
 
 export type Oracle = (kind: "expr" | "arm" | "result", key: string) => Proposal | null;
 
@@ -1528,7 +1529,8 @@ export function compileMachine(source: string, opts?: { box?: boolean; predict?:
   try {
     const prog = lowerProgram(source);
     const selected = select(prog, opts?.box !== false, undefined, opts?.predict ?? magicBoxPredict);
-    const asm = opts?.target === "arm64" ? assembleArm64(selected) : opts?.target === "aarch64-macos" ? assembleMachO(selected) : opts?.target === "ptx" ? assemblePtx(selected) : assemble(selected);
+    const metalFns = [...selected.fns, ...(selected.host ? [selected.main] : [])].map((fn) => ({ name: fn.name, params: fn.params, insns: fn.insns }));
+    const asm = opts?.target === "arm64" ? assembleArm64(selected) : opts?.target === "aarch64-macos" ? assembleMachO(selected) : opts?.target === "ptx" ? assemblePtx(selected) : opts?.target === "metal" ? assembleMetal(metalFns) : assemble(selected);
     const insns = [...(selected.host ? [selected.main] : []), ...selected.fns].reduce((n, fn) => n + fn.insns.length, 0);
     return { ok: true, asm, trace: selected.trace, insns };
   } catch (err) {
@@ -1940,7 +1942,9 @@ export function cHeader(source: string): string | { error: string } {
   }
 }
 
-export function runKernel(source: string, name: string, args: bigint[]): { value: bigint } | { error: string } {
+/** Runs the kernel on the CPU. `target: "metal"` is the same interpreter: this process has no Metal device, so the GPU path in `metal.m` is not called. */
+export function runKernel(source: string, name: string, args: bigint[], opts?: { target?: HwTarget }): { value: bigint } | { error: string } {
+  void opts;
   try {
     const prog = lowerProgram(source);
     const selected = select(prog, true);

@@ -255,6 +255,8 @@ returns `{ value: 4n }`.
 
 `compileMachine(source, { target: "aarch64-macos", box: false })` prints an Apple arm64 Mach-O listing. The option string is `aarch64-macos`. `docs/MACOS.md` is the assemble, link, and ad-hoc sign sequence.
 
+`compileMachine(source, { target: "metal", box: false })` prints Metal Shading Language. `docs/MACOS_GPU.md` is the Mac build. On this machine the same kernels run on the CPU.
+
 The full language also has `tensor`, `matmul`, `softmax`, and the other names in `src/xae/stdlib.ts`. Those run in the interpreter and the numeric port. They are not the native subset.
 
 ## The predictor
