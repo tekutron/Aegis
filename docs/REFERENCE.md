@@ -143,6 +143,8 @@ say v + 1    # vec [10, 3, 4]
 
 The native vector holds safe integers, not floating-point values. A reference stored into a slot is rejected (`vector slots hold numbers` or `vec expects numbers`).
 
+A vector or record that is no longer held is reused. `examples/hw/temps.xae` builds one `vec` per pass and prints `2` for `go(3)`. The values that are still held must fit in 1 MiB together. Past that the runtime stops with `out of memory`.
+
 ## Records
 
 `seal {a: 1, b: "z"}` is a closed record. Fields are read and written with `.name`. A missing field is `no field 'name' on this seal`. Assigning a new name is `can't add 'name' — the seal is closed`. `.` on a non-seal is `'.' expects a seal`.

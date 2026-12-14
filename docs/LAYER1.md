@@ -54,19 +54,19 @@ The integer path does not walk the new value code. The loop and the compile stay
 
 Done: text, `vec`, `seal`, `guard` with and without a message, and `for i in range` with a constant or a runtime step. x86-64 and AArch64 run them. The reference interpreter is the check. `runKernel` runs the same instruction list. Against `5ce05bc`, `say sum(2000000)` went from 3.36 ms to 3.08 ms. The 2000-function compile stayed on 6007 IR ops.
 
+A value that dies is returned to a free list inside the same 1 MiB buffer. A loop that builds a temporary `vec` and drops it each pass can run longer than the buffer. Values that are still held, together, still have to fit. Past that the runtime still stops with `out of memory`.
+
 Left, in this order:
 
-1. Reclaim the bump heap. A long run that builds values will fill the 1 MiB buffer and stop.
-2. Text past one byte. A code point above 255 is rejected at compile time. `len` counts bytes.
-3. The bracket list `[1, 2]`. It is still outside this subset. `vec` is the packed vector.
-4. A real PTX device. `runKernel` is the execution this machine can check. Guard and a runtime step are in the instruction list; they are not launched on a GPU here.
-5. Full-language truth. This subset treats zero as false, matching its own `if` and `while`. The rest of Xae treats only `false` and `null` as false, so `guard 0` fails here and would pass there.
+1. Text past one byte. A code point above 255 is rejected at compile time. `len` counts bytes.
+2. The bracket list `[1, 2]`. It is still outside this subset. `vec` is the packed vector.
+3. A real PTX device. `runKernel` is the execution this machine can check. Guard and a runtime step are in the instruction list; they are not launched on a GPU here.
+4. Full-language truth. This subset treats zero as false, matching its own `if` and `while`. The rest of Xae treats only `false` and `null` as false, so `guard 0` fails here and would pass there.
 
 Known bugs:
 
-- The bump heap is never freed. A program that allocates past the buffer exits with `out of memory`.
 - Comparisons and `guard` do not see `null`. There is no `null` in this subset.
 
 The argument-register bug is fixed. A recursive call no longer reads its first argument from a caller-saved register after the call returns. `fib(10)` is 55 on x86-64 and on AArch64, and `fib(32)` is 2178309. The speed of that function, and of the integer sum, is recorded in `docs/LAYER0.md`.
 
-Next step after this save point: reclaim the bump heap, then text past one byte. The integer loop and the recursive call are no longer the next thing.
+Next step after this save point: text past one byte, then the bracket list `[1, 2]`, then `null`.

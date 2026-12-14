@@ -81,7 +81,7 @@ The process exits with status 1. Integer traps print nothing. `guard` and heap e
 | `integer overflow` | A result left `±(2^53 − 1)`, or a signed 64-bit operation wrapped. | Shrink the value. The trap is the shield working. |
 | `division by zero` | `/` or `%` by zero. `examples/errors/divzero.xae` compiles and traps. | Test the divisor first. |
 | `range() step cannot be 0` | A computed range step was zero. | Pass a non-zero step. |
-| `out of memory` | The 1 MiB bump heap filled, or a printed value did not fit the show buffer. | Build fewer values. Reclaim is not in this tree yet. |
+| `out of memory` | The values still held do not fit in the 1 MiB heap, or a printed value did not fit the show buffer. A temporary that dies at the end of a loop is reused. | Keep fewer values live at once, or print a shorter value. |
 | `guard failed` | `guard` with no message saw a zero condition. | Change the condition or add a message. |
 | `need n` and any other guard message | The message expression on a failing guard. | Same as `guard failed`, with your text. |
 | `len() expects text, a list, a vector, or a tensor` | `len` of a number. | Pass text or a `vec`. |
