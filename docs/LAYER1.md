@@ -58,10 +58,9 @@ A value that dies is returned to a free list inside the same 1 MiB buffer. A loo
 
 Left, in this order:
 
-1. Text past one byte. A code point above 255 is rejected at compile time. `len` counts bytes.
-2. The bracket list `[1, 2]`. It is still outside this subset. `vec` is the packed vector.
-3. A real PTX device. `runKernel` is the execution this machine can check. Guard and a runtime step are in the instruction list; they are not launched on a GPU here.
-4. Full-language truth. This subset treats zero as false, matching its own `if` and `while`. The rest of Xae treats only `false` and `null` as false, so `guard 0` fails here and would pass there.
+1. The bracket list `[1, 2]`. It is still outside this subset. `vec` is the packed vector.
+2. A real PTX device. `runKernel` is the execution this machine can check. Guard and a runtime step are in the instruction list; they are not launched on a GPU here.
+3. Full-language truth. This subset treats zero as false, matching its own `if` and `while`. The rest of Xae treats only `false` and `null` as false, so `guard 0` fails here and would pass there.
 
 Known bugs:
 
@@ -69,4 +68,6 @@ Known bugs:
 
 The argument-register bug is fixed. A recursive call no longer reads its first argument from a caller-saved register after the call returns. `fib(10)` is 55 on x86-64 and on AArch64, and `fib(32)` is 2178309. The speed of that function, and of the integer sum, is recorded in `docs/LAYER0.md`.
 
-Next step after this save point: text past one byte, then the bracket list `[1, 2]`, then `null`.
+Native text is UTF-8. `len` counts code points. `examples/hw/utf8.xae` covers `café` and `你` on both CPUs.
+
+Next step after this save point: the bracket list `[1, 2]`, then `null`.

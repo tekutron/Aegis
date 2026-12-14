@@ -100,7 +100,7 @@ true
 
 A string is text. `+` concatenates. `len` is the length. A negative index counts from the end. `s[i]` is the character at that index.
 
-On the native machine a code point above 255 is rejected at compile time (`this subset keeps text in bytes`), and `len` counts bytes. ASCII matches the full language. `examples/hw/values.xae` prints `hello`, `ab`, `2`, and `b` for the text lines.
+On the native machine text is UTF-8. `len` counts Unicode code points, and `s[i]` is one code point, including a negative index from the end. `examples/hw/utf8.xae` prints `café`, `4`, `é`, `你`, `1`, and `a你`. ASCII matches `examples/hw/values.xae`.
 
 In the full language, `len` is the JavaScript string length (UTF-16 code units). `examples/lang/text.xae` prints:
 
@@ -265,4 +265,4 @@ A proposal is emitted only after a small checker proves it has the same result f
 
 In: integers inside the shield, `true` / `false` as `1` / `0`, `and` / `or` / `not`, text of bytes, `vec`, `seal`, `len`, index and update, `guard`, `if` / `while` / `for` / `range`, functions, `say`, `extern fn` after `permit foreign`.
 
-Out: `[1, 2]`, `null`, `is`, code points above 255, anonymous functions, and anything the message names `outside the x86-64 subset`.
+Out: `[1, 2]`, `null`, `is`, anonymous functions, and anything the message names `outside the x86-64 subset`.

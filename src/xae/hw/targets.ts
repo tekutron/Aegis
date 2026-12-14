@@ -6,14 +6,18 @@ type Image = { fns: FnEmit[]; main: FnEmit; host: boolean; strs: string[]; names
 const AARG = ["x0", "x1", "x2", "x3", "x4", "x5"];
 const CC: Record<string, string> = { lt: "lt", le: "le", gt: "gt", ge: "ge", eq: "eq", ne: "ne" };
 
+function textPoints(value: string): number {
+  let n = 0;
+  for (const _ch of value) n++;
+  return n;
+}
+
 function gasText(value: string): string {
   let out = "";
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    const code = value.charCodeAt(i);
-    if (ch === "\\" || ch === "\"") out += "\\" + ch;
-    else if (code >= 32 && code < 127) out += ch;
-    else out += "\\" + code.toString(8).padStart(3, "0");
+  for (const byte of new TextEncoder().encode(value)) {
+    if (byte === 0x5c || byte === 0x22) out += "\\" + String.fromCharCode(byte);
+    else if (byte >= 32 && byte < 127) out += String.fromCharCode(byte);
+    else out += "\\" + byte.toString(8).padStart(3, "0");
   }
   return out;
 }
@@ -191,7 +195,7 @@ export function assembleArm64(image: Image): string {
     "  .quad 9007199254740991",
     ".Lxae_lo:",
     "  .quad -9007199254740991",
-    ...image.strs.flatMap((text, i) => [".balign 8", `.Lxae_s${i}:`, "  .quad 1", `  .quad ${text.length}`, `  .asciz "${gasText(text)}"`]),
+    ...image.strs.flatMap((text, i) => [".balign 8", `.Lxae_s${i}:`, "  .quad 1", `  .quad ${textPoints(text)}`, `  .asciz "${gasText(text)}"`]),
     ...image.names.flatMap((text, i) => [`.Lxae_n${i}:`, `  .asciz "${gasText(text)}"`]),
     ".text",
     ...image.fns.map(aprint),

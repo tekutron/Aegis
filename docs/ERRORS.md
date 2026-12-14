@@ -54,7 +54,6 @@ These are `compileMachine` failures. The program does not assemble.
 | Message | Cause | Fix |
 | --- | --- | --- |
 | `only safe integer literals are in this subset` | A literal is outside `±(2^53 − 1)`. | Compute it, or stay inside the shield. |
-| `this subset keeps text in bytes` | A string contains a code point above 255. See `examples/errors/bytes.xae`. | Stay in bytes, or run the full language. |
 | `operator OP is outside this hardware subset` | The operator is not `+ - * / %` or a comparison. | Rewrite it with those operators. |
 | `expression is outside the x86-64 subset` | A list, `null`, `is`, or another form the native subset does not lower. | Use `vec`, drop `null`, or run `executeJs`. |
 | `empty return is outside the x86-64 subset` | `return` with no value. | `return 0` or the value you mean. |

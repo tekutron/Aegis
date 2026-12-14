@@ -88,7 +88,6 @@ function exprOf(expr: Expr): HwExpr {
   }
   if (expr.type === "bool") return { k: "num", v: expr.value ? 1n : 0n };
   if (expr.type === "string") {
-    if ([...expr.value].some((ch) => ch.charCodeAt(0) > 255)) fail("this subset keeps text in bytes");
     return { k: "str", v: expr.value };
   }
   if (expr.type === "vec") return { k: "vec", items: expr.items.map(exprOf) };
@@ -1442,14 +1441,18 @@ function printFn(fn: FnEmit): string {
   return [...glob, ...open, ...rendered].join("\n");
 }
 
+function textPoints(value: string): number {
+  let n = 0;
+  for (const _ch of value) n++;
+  return n;
+}
+
 function gasText(value: string): string {
   let out = "";
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    const code = value.charCodeAt(i);
-    if (ch === "\\" || ch === "\"") out += "\\" + ch;
-    else if (code >= 32 && code < 127) out += ch;
-    else out += "\\" + code.toString(8).padStart(3, "0");
+  for (const byte of new TextEncoder().encode(value)) {
+    if (byte === 0x5c || byte === 0x22) out += "\\" + String.fromCharCode(byte);
+    else if (byte >= 32 && byte < 127) out += String.fromCharCode(byte);
+    else out += "\\" + byte.toString(8).padStart(3, "0");
   }
   return out;
 }
@@ -1463,7 +1466,7 @@ export function assemble(selected: { fns: FnEmit[]; main: FnEmit; host: boolean;
     "  .quad 9007199254740991",
     ".Lxae_lo:",
     "  .quad -9007199254740991",
-    ...selected.strs.flatMap((text, i) => [".balign 8", `.Lxae_s${i}:`, "  .quad 1", `  .quad ${text.length}`, `  .asciz "${gasText(text)}"`]),
+    ...selected.strs.flatMap((text, i) => [".balign 8", `.Lxae_s${i}:`, "  .quad 1", `  .quad ${textPoints(text)}`, `  .asciz "${gasText(text)}"`]),
     ...selected.names.flatMap((text, i) => [`.Lxae_n${i}:`, `  .asciz "${gasText(text)}"`]),
     ".section .note.GNU-stack,\"\",@progbits",
     ".text",

@@ -35,7 +35,7 @@ fn need(n) {
 
 ## Text
 
-Native, bytes only (`examples/hw/values.xae`):
+Native UTF-8 (`examples/hw/utf8.xae` and `examples/hw/values.xae`):
 
 ```
 say "a" + "b"

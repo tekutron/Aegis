@@ -72,7 +72,7 @@ export function hwLen(heap: Heap, v: bigint): bigint {
   if (!isRef(v)) throw new Error("len() expects text, a list, a vector, or a tensor");
   const item = obj(heap, v);
   if (item.k === "seal") throw new Error("len() expects text, a list, a vector, or a tensor");
-  return BigInt(item.k === "str" ? item.s.length : item.data.length);
+  return BigInt(item.k === "str" ? Array.from(item.s).length : item.data.length);
 }
 
 export function hwIndex(heap: Heap, target: bigint, index: bigint): bigint {
@@ -80,7 +80,8 @@ export function hwIndex(heap: Heap, target: bigint, index: bigint): bigint {
   const item = obj(heap, target);
   if (item.k === "vec") return item.data[at(index, item.data.length, "vector index out of range")];
   if (item.k === "str") {
-    const ch = item.s[at(index, item.s.length, "text index out of range")] ?? "";
+    const chars = Array.from(item.s);
+    const ch = chars[at(index, chars.length, "text index out of range")] ?? "";
     return makeStr(heap, ch);
   }
   throw new Error("sealed records use .field, not an index");

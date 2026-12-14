@@ -209,6 +209,8 @@ int64_t xaert_len(int64_t v) {
   return h->n;
 }
 
+static int seqlen(unsigned char b);
+
 int64_t xaert_index(int64_t obj, int64_t i) {
   if (!is_ref(obj)) die("only text and lists can be indexed");
   Head *h = raw(obj);
@@ -218,12 +220,14 @@ int64_t xaert_index(int64_t obj, int64_t i) {
   }
   if (h->kind == STR) {
     int64_t slot = at(i, h->n, "text index out of range");
-    Head *one = bump(sizeof(Head) + 2);
+    const char *p = str_data(h);
+    for (int64_t k = 0; k < slot; k++) p += seqlen((unsigned char)*p);
+    int len = seqlen((unsigned char)*p);
+    Head *one = bump(sizeof(Head) + (size_t)len + 1);
     one->kind = STR;
     one->n = 1;
-    char *d = str_data(one);
-    d[0] = str_data(h)[slot];
-    d[1] = 0;
+    memcpy(str_data(one), p, (size_t)len);
+    str_data(one)[len] = 0;
     return tag(one);
   }
   if (h->kind == SEAL) die("sealed records use .field, not an index");
@@ -302,10 +306,28 @@ int64_t xaert_set_field(int64_t obj, const char *name, int64_t value) {
   return 0;
 }
 
+static int seqlen(unsigned char b) {
+  if (b < 0x80) return 1;
+  if ((b & 0xe0) == 0xc0) return 2;
+  if ((b & 0xf0) == 0xe0) return 3;
+  return 4;
+}
+
+static int64_t code_points(const char *s, size_t n) {
+  int64_t count = 0;
+  for (size_t i = 0; i < n; ) {
+    int step = seqlen((unsigned char)s[i]);
+    if (i + (size_t)step > n) break;
+    i += (size_t)step;
+    count++;
+  }
+  return count;
+}
+
 static int64_t fresh_str(const char *s, size_t n) {
   Head *h = bump(sizeof(Head) + n + 1);
   h->kind = STR;
-  h->n = (int64_t)n;
+  h->n = code_points(s, n);
   memcpy(str_data(h), s, n);
   str_data(h)[n] = 0;
   return tag(h);
