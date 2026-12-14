@@ -51,9 +51,10 @@ console.log(compileMachine(src, { box: false, target: "x64" }).ok);
 | --- | --- |
 | omitted or `"x64"` | x86-64 System V assembly. `gcc` assembles it. |
 | `"arm64"` | Linux AArch64 assembly. `aarch64-linux-gnu-gcc -static`, then `qemu-aarch64-static`. |
+| `"aarch64-macos"` | Apple arm64 Mach-O assembly. That string is the `--target aarch64-macos` name. There is no separate command-line flag. Assemble, link, and ad-hoc sign it with the commands in `docs/MACOS.md`. |
 | `"ptx"` | PTX text for sm_75. Nothing here loads it onto a GPU. `runKernel` runs the same instruction list on the CPU. |
 
-`box` defaults to on. `box: false` skips the predictor and emits the ordinary program. There is no command-line `--target` flag yet. Pass the option to `compileMachine`.
+`box` defaults to on. `box: false` skips the predictor and emits the ordinary program. There is no command-line `--target` flag. Pass `target: "aarch64-macos"` to `compileMachine`.
 
 Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/heap.c`. An integer-only program must not refer to `xaert_` and links without that file.
 
@@ -64,10 +65,11 @@ Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/hea
 | `src/xae/lexer.ts`, `parser.ts` | The language grammar |
 | `src/xae/compile.ts`, `vm.ts`, `jsrun.ts` | The full-language compiler and interpreters |
 | `src/xae/stdlib.ts` | Builtins such as `len`, `range`, math, tensors |
-| `src/xae/hw/` | Native subset: instruction list, x86-64, AArch64, PTX, heap |
+| `src/xae/hw/` | Native subset: instruction list, x86-64, Linux AArch64, macOS arm64 Mach-O, PTX, heap |
 | `src/xae/hw/machine.ts` | `compileMachine`, `reference`, `runKernel`, `cHeader` |
 | `docs/REFERENCE.md` | What a program may say |
 | `docs/LAYER0.md`, `docs/LAYER1.md` | Save points for the native machine and the values on it |
+| `docs/MACOS.md` | The Mac commands for the arm64 Mach-O listing |
 | `examples/` | Programs the suite executes |
 | `bench/` | The cross-language timings |
 
@@ -81,4 +83,4 @@ Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/hea
 
 ## What is not native yet
 
-The hardware subset lowers UTF-8 text, lists written as `[1, 2]`, and `null`. `is` still runs on the full-language interpreter. `docs/LAYER1.md` lists what the native values layer still owes. A macOS Mach-O target and a Metal path are not in the tree yet. Zero is still false on the native machine. `null` is false too.
+The hardware subset lowers UTF-8 text, lists written as `[1, 2]`, `null`, and an Apple arm64 Mach-O listing (`target: "aarch64-macos"`). `is` still runs on the full-language interpreter. `docs/LAYER1.md` lists what the native values layer still owes. A Metal path is not in the tree yet. Zero is still false on the native machine. `null` is false too. Run the Mach-O file on a Mac with the commands in `docs/MACOS.md`.
