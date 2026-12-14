@@ -33,7 +33,7 @@ import {
 
 export type HwTarget = "x64" | "arm64" | "aarch64-macos" | "ptx" | "metal";
 
-export type Oracle = (kind: "expr" | "arm" | "result", key: string) => Proposal | null;
+export type Oracle = (kind: "expr" | "arm" | "result", key: string, subject?: unknown) => Proposal | null;
 
 const SAFE = 9007199254740991n;
 const ARG = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"];
@@ -634,7 +634,7 @@ function lowerExpr(expr: HwExpr, ctx: Ctx): Insn[] {
 function boxExpr(insns: Insn[], ctx: Ctx): Insn[] {
   if (!ctx.box) return insns;
   const sealed = seal<Insn[], Proposal>({
-    predict: () => ctx.predict("expr", fingerprint(insns)),
+    predict: () => ctx.predict("expr", fingerprint(insns), insns),
     verify: (proposal) => (proposal.tag === "insns" ? verifyInsns(insns, proposal.insns) : { ok: false, reason: "not an instruction proposal" }),
     deterministic: () => insns,
     realize: (proposal) => (proposal.tag === "insns" ? proposal.insns : null),
@@ -707,7 +707,7 @@ function tryResult(expr: HwExpr, ctx: Ctx): Insn[] | null {
   if (!ctx.box || !closed(expr, new Set())) return null;
   const raw = lowerExpr(expr, ctx);
   const sealed = seal<Insn[] | null, Proposal>({
-    predict: () => ctx.predict("result", fingerprint(expr)),
+    predict: () => ctx.predict("result", fingerprint(expr), expr),
     verify: (proposal) => {
       if (proposal.tag !== "result") return { ok: false, reason: "not a result" };
       try {
@@ -863,7 +863,7 @@ function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Ins
       const endL = `.Lxae_${labels.n++}`;
       const armed = ctx.box
         ? seal<0 | 1 | null, Proposal>({
-            predict: () => ctx.predict("arm", fingerprint(stmt.c)),
+            predict: () => ctx.predict("arm", fingerprint(stmt.c), stmt.c),
             verify: (proposal) => {
               if (proposal.tag !== "arm") return { ok: false, reason: "not an arm" };
               if (!closed(stmt.c, new Set())) return { ok: false, reason: "condition is not constant" };
@@ -909,7 +909,7 @@ function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Ins
         ctx.bag?.loops.push(prefix);
         const chosen = ctx.box
           ? seal<Insn[], Proposal>({
-              predict: () => ctx.predict("expr", fingerprint(prefix)),
+              predict: () => ctx.predict("expr", fingerprint(prefix), prefix),
               verify: (proposal) => (proposal.tag === "insns" && proveSum(prefix, proposal.insns) ? { ok: true } : { ok: false, reason: "loop" }),
               deterministic: () => prefix,
               realize: (proposal) => (proposal.tag === "insns" ? proposal.insns : null),
@@ -1160,7 +1160,7 @@ function select(prog: HwProg, box: boolean, bag?: SurveyBag, oracle: Oracle = ma
       ctx.bag?.skips.push(insns);
       if (ctx.box) {
         const sealed = seal<Insn[], Proposal>({
-          predict: () => ctx.predict("expr", `q:${fingerprint(insns)}`),
+          predict: () => ctx.predict("expr", `q:${fingerprint(insns)}`, insns),
           verify: (proposal) =>
             proposal.tag === "insns" && (kind === "fib" ? proveFib(insns, proposal.insns) : provePrimes(insns, proposal.insns))
               ? { ok: true }

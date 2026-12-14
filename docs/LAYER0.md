@@ -4,7 +4,7 @@ Xae (pronounced "zay") is the everything language at lightspeed. This layer is t
 
 ## The box
 
-The magic box sits between a fragment of a program and the bytes we keep. It is sealed. Its parameters are produced by a build-time search and shipped as `src/xae/hw/magic-box.seal.json`. How it chooses a proposal is not part of this surface.
+The magic box sits between a fragment of a program and the bytes we keep. It is sealed. The artifact is `src/xae/hw/box.wasm`. The loader checks its sha256 before use. The boundary of that file is `src/xae/hw/INTERFACE.md`. If the file is missing or the hash does not match, the compiler keeps the ordinary program, the same result as `box: false`. How a proposal is chosen is not part of this surface.
 
 The boundary is one function, `seal`:
 
