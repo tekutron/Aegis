@@ -3,6 +3,9 @@
 Xae (pronounced "zay") is the language. Start here, then open the doc that matches the task.
 
 - docs/REFERENCE.md — grammar, types, every keyword, errors that change meaning, and a runnable example for each feature
+- docs/SYNTAX.md — the canonical compact form, the token counts, and the `XAIR` bytes
+- docs/MACOS.md — assemble and sign the arm64 Mach-O listing
+- docs/MACOS_GPU.md — build the Metal tool, and what was not run on a device
 - docs/COOKBOOK.md — loops, text, records, calling C, kernels
 - docs/ERRORS.md — compiler and runtime messages, the cause, and the fix
 - docs/LAYER0.md — the native machine, the sealed predictor boundary, and measured speed

@@ -1,18 +1,16 @@
-fn total(n) {
-  let t = 0
+total(n) {
+  t = 0
   for i in range(n) {
     t = t + i
   }
-  return t
+  t
 }
-
-fn evens(n, step) {
-  let t = 0
+evens(n, step) {
+  t = 0
   for i in range(0, n, step) {
     t = t + i
   }
-  return t
+  t
 }
-
 say total(10)
 say evens(10, 2)

@@ -13,8 +13,8 @@ A program is a sequence of statements. A newline separates statements. `;` is al
 
 ```
 program    = { statement } ;
-statement  = "let" name "=" expr
-           | "fn" name "(" [ name { "," name } ] ")" block
+statement  = [ "let" ] name "=" expr
+           | [ "fn" ] name "(" [ name { "," name } ] ")" block
            | "extern" "fn" name "(" [ name { "," name } ] ")"
            | "permit" name [ number ]
            | "if" expr block [ "else" ( statement | block ) ]
@@ -199,6 +199,25 @@ The full language also limits how many steps a `range` may take. The default cap
 
 ## Functions
 
+The canonical form, which is what `examples/` and `format(source)` use:
+
+```
+sum(n) {
+  s = 0
+  i = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  s
+}
+say sum(10)
+```
+
+Output is `45` (`examples/hw/sum.xae`). A function written without `fn` returns its last expression. `return` still leaves early, and an empty `return` is outside the native subset.
+
+The older spelling is still a program:
+
 ```
 fn sum(n) {
   let s = 0
@@ -209,14 +228,13 @@ fn sum(n) {
   }
   return s
 }
-say sum(10)
 ```
 
-Output is `45` (`examples/hw/sum.xae`). `return` is required to carry a value in the native subset. Empty `return` is outside that subset.
+With the `fn` keyword, a trailing expression is not a return. `return` carries the value, as before. `format(source, "human")` prints this spelling. `docs/SYNTAX.md` is the token count that chose the shorter form.
 
 A function may call itself. `examples/hw/fib.xae` prints `0`, `1`, and `55` for `fib(0)`, `fib(1)`, and `fib(10)`.
 
-Names are local to the block that binds them. Assigning a name that was not introduced with `let` is an error in the full language (`'name' is not defined — use let`).
+Names are local to the block that binds them. `name = expr` introduces `name` when it is new and assigns it when it is already bound. `let` still does the introduction. `extern fn` keeps both words.
 
 ## extern fn and permit foreign
 

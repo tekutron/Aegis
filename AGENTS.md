@@ -79,6 +79,7 @@ Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/hea
 
 - New branches match `cursor/<name>-8c47`, lowercase.
 - Update `docs/REFERENCE.md`, `docs/ERRORS.md`, and `examples/` in the same change as the feature. The suite runs the examples.
+- The canonical source form omits `fn`, `let`, and a final `return`. `format(source)` prints it. `format(source, "human")` puts those words back. Both forms parse. `docs/SYNTAX.md` is the measurement.
 - The predictor stays sealed. Docs may say how to turn it on and off, and that a commit happens only after the checker proves the proposal, with rollback otherwise. They do not describe how a proposal is chosen.
 - Integer programs stay free of the heap runtime.
 - The 53-bit shield is `±(2^53 − 1)`. Overflow and division by zero trap. Do not make integers wrap.

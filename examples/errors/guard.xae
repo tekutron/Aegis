@@ -1,7 +1,7 @@
 # expect: hw-run-fail
 # message: need n
-fn need(n) {
+need(n) {
   guard n > 0 : "need n"
-  return n
+  n
 }
 say need(0)

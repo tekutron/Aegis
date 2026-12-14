@@ -1,8 +1,7 @@
-fn go() {
+go() {
   guard 0 : "zero is not a failure here"
   say not false
   say true and 5
-  return null == null
+  null == null
 }
-
 say go()
