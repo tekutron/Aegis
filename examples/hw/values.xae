@@ -1,0 +1,15 @@
+say "hello"
+say "a" + "b"
+say len("hi")
+say "ab"[-1]
+
+let v = vec [1, 2, 3]
+say v[1]
+v[0] = 9
+say v
+say v + 1
+
+let s = seal {a: 1, b: "z"}
+say s.b
+s.a = 5
+say s.a

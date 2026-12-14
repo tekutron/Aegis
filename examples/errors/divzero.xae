@@ -1,0 +1,3 @@
+# expect: hw-run-fail
+# message: 
+say 1 / 0

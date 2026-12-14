@@ -1,5 +1,7 @@
 # Aegis Programming
 
+The language is Xae (pronounced "zay"). `llms.txt` points at the reference, the cookbook, and the error list.
+
 Aegis is a programming language that compiles to a sealed core. A `guard` is a shield. If the core can prove it, the check is erased and costs nothing. If the core can prove it is false, the program is refused before it runs. If neither can be proved, the shield stays and stops the program on that line.
 
 Effects stay shut. `clock` and `roll` do nothing until a `permit` opens them. Integers trap on overflow instead of wrapping. A `seal` cannot grow new fields.

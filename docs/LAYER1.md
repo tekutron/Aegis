@@ -1,6 +1,6 @@
 # Layer 1 — the core language on the machine
 
-Xae (pronounced "zay") is the everything language at lightspeed. Layer 0 is the integer machine. This layer is the values the rest of the language is written in: records, vectors, and text, on the same two CPUs.
+Xae (pronounced "zay") is the everything language at lightspeed. Layer 0 is the integer machine. This layer is the values the rest of the language is written in: records, vectors, and text, on the same two CPUs. The language an AI should program is `docs/REFERENCE.md`. `examples/` is what the test suite runs.
 
 ## What landed
 
