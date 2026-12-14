@@ -17,6 +17,9 @@ go build -o bench/out/sum-go bench/sum.go
 go build -o bench/out/primes-go bench/primes.go
 go build -o bench/out/fib-go bench/fib.go
 
+# hyperfine times the whole process, startup included. Box-on runs are often
+# under a millisecond, so those means are not in-process function times.
+# bench/timefn.c clocks only the compiled function.
 run() {
   local name="$1" n="$2"
   shift 2
