@@ -304,6 +304,29 @@ describe("x86-64 box", () => {
     assert.deepEqual(runKernel("fn s(n, step) {\n  let t = 0\n  for i in range(0, n, step) {\n    t = t + i\n  }\n  return t\n}\n", "s", [10n, 2n]), { value: 20n });
   });
 
+  it("reclaims a vector that dies at the end of a loop", () => {
+    const source = "fn go(n) {\n  let i = 0\n  let last = 0\n  while i < n {\n    let v = vec [i]\n    last = v[0]\n    i = i + 1\n  }\n  return last\n}\nsay go(40000)\n";
+    assert.deepEqual(reference(source.replace("40000", "3")), { lines: ["2"] });
+    for (const target of [undefined, "arm64"] as const) {
+      const compiled = compileMachine(source, { box: false, target });
+      assert.equal(compiled.ok, true);
+      if (!compiled.ok) continue;
+      const dir = mkdtempSync(join(tmpdir(), "xae-heap-"));
+      writeFileSync(join(dir, "prog.s"), compiled.asm);
+      const bin = join(dir, "prog");
+      if (target === "arm64") {
+        execFileSync("aarch64-linux-gnu-gcc", ["-static", "-o", bin, join(dir, "prog.s"), runtime], { stdio: "pipe" });
+        const ran = spawnSync("qemu-aarch64-static", [bin], { encoding: "utf8" });
+        assert.equal(ran.status, 0, ran.stderr);
+        assert.equal((ran.stdout ?? "").trim(), "39999");
+      } else {
+        const ran = linkAndRun(compiled.asm);
+        assert.equal(ran.status, 0, ran.stderr);
+        assert.equal((ran.stdout ?? "").trim(), "39999");
+      }
+    }
+  });
+
   it("keeps a recursive argument live across the call", () => {
     const source = "fn fib(n) {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\nsay fib(0)\nsay fib(1)\nsay fib(2)\nsay fib(10)\n";
     const ref = reference(source);

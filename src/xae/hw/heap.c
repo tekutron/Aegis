@@ -12,7 +12,7 @@
 #define SEAL 3
 #define SAFE 9007199254740991LL
 
-static unsigned char heap[1 << 20];
+static unsigned char heap[1 << 20] __attribute__((aligned(16)));
 static size_t used;
 
 static void die(const char *msg) {
@@ -20,12 +20,45 @@ static void die(const char *msg) {
   exit(1);
 }
 
-static void *bump(size_t n) {
-  n = (n + 7u) & ~7u;
+typedef struct {
+  int64_t rc;
+  size_t size;
+} Pre;
+
+typedef struct Free {
+  struct Free *next;
+  size_t size;
+} Free;
+
+static Free *freed;
+
+static int in_heap(void *p) {
+  unsigned char *c = p;
+  return c >= heap + sizeof(Pre) && c < heap + sizeof heap;
+}
+
+static Pre *pre(void *h) { return ((Pre *)h) - 1; }
+
+static void *bump(size_t bytes) {
+  size_t n = (sizeof(Pre) + bytes + 7u) & ~7u;
+  Free **link = &freed;
+  while (*link) {
+    if ((*link)->size == n) {
+      Free *block = *link;
+      *link = block->next;
+      Pre *p = (Pre *)block;
+      p->rc = 1;
+      p->size = n;
+      return p + 1;
+    }
+    link = &(*link)->next;
+  }
   if (used + n > sizeof heap) die("out of memory");
-  void *p = heap + used;
+  Pre *p = (Pre *)(heap + used);
   used += n;
-  return p;
+  p->rc = 1;
+  p->size = n;
+  return p + 1;
 }
 
 static int is_ref(int64_t v) { return (v >> 54) == 1; }
@@ -56,6 +89,42 @@ typedef struct {
 } Field;
 
 static Field *fields(Head *h) { return (Field *)(h + 1); }
+
+static void release(int64_t v);
+
+static void recycle(void *h) {
+  Pre *p = pre(h);
+  size_t n = p->size;
+  Free *block = (Free *)p;
+  block->next = freed;
+  block->size = n;
+  freed = block;
+}
+
+static void release(int64_t v) {
+  if (!is_ref(v)) return;
+  Head *h = raw(v);
+  if (!in_heap(h)) return;
+  if (--pre(h)->rc > 0) return;
+  if (h->kind == SEAL) {
+    Field *fs = fields(h);
+    for (int64_t i = 0; i < h->n; i++) release(fs[i].value);
+  }
+  recycle(h);
+}
+
+int64_t xaert_retain(int64_t v) {
+  if (!is_ref(v)) return v;
+  Head *h = raw(v);
+  if (!in_heap(h)) return v;
+  pre(h)->rc++;
+  return v;
+}
+
+int64_t xaert_drop(int64_t v) {
+  release(v);
+  return 0;
+}
 
 static int64_t fit128(__int128 v) {
   if (v > SAFE || v < -SAFE) die("integer overflow");
@@ -197,8 +266,9 @@ int64_t xaert_seal_new(int64_t n) {
 int64_t xaert_seal_put(int64_t obj, int64_t i, const char *name, int64_t value) {
   Head *h = head(obj, SEAL);
   if (i < 0 || i >= h->n) die("no field on this seal");
+  release(fields(h)[i].value);
   fields(h)[i].name = name;
-  fields(h)[i].value = value;
+  fields(h)[i].value = xaert_retain(value);
   return obj;
 }
 
@@ -221,7 +291,8 @@ int64_t xaert_set_field(int64_t obj, const char *name, int64_t value) {
   Field *fs = fields(h);
   for (int64_t i = 0; i < h->n; i++) {
     if (strcmp(fs[i].name, name) == 0) {
-      fs[i].value = value;
+      release(fs[i].value);
+      fs[i].value = xaert_retain(value);
       return 0;
     }
   }

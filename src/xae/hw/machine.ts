@@ -361,6 +361,7 @@ type Ctx = {
   kinds: Map<string, Kind>;
   fnKinds: Map<string, Kind>;
   plain: boolean;
+  owned: number[];
 };
 
 type Kind = "int" | "str" | "vec" | "seal" | "any";
@@ -444,6 +445,21 @@ function kindOf(expr: HwExpr, ctx: Ctx): Kind {
 function rawValue(expr: HwExpr, ctx: Ctx): boolean {
   const k = kindOf(expr, ctx);
   return k !== "int";
+}
+
+function dropInsns(slot: number): Insn[] {
+  return [
+    { op: "load", slot },
+    { op: "arg", i: 0, raw: true },
+    { op: "call", name: "xaert_drop", n: 1, foreign: true },
+  ];
+}
+
+function retainInsns(): Insn[] {
+  return [
+    { op: "arg", i: 0, raw: true },
+    { op: "call", name: "xaert_retain", n: 1, foreign: true },
+  ];
 }
 
 function callRuntime(name: string, args: { expr: HwExpr; raw: boolean }[], ctx: Ctx): Insn[] {
@@ -762,8 +778,13 @@ function induction(cond: HwExpr, body: HwStmt[], prior: HwStmt[]): string | null
   return walk(body) && incs === 1 ? name : null;
 }
 
+function refKind(ctx: Ctx, expr: HwExpr): boolean {
+  return !ctx.plain && kindOf(expr, ctx) !== "int";
+}
+
 function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Insn[]) {
   ctx.slots.push(new Map());
+  const mark = ctx.owned.length;
   for (let index = 0; index < stmts.length; index++) {
     const stmt = stmts[index];
     if (stmt.k === "let" || stmt.k === "set") {
@@ -773,13 +794,37 @@ function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Ins
         if (stmt.k === "let") ctx.kinds.set(stmt.name, kindOf(stmt.x, ctx));
         else if (kindOf(stmt.x, ctx) !== (ctx.kinds.get(stmt.name) ?? "int")) ctx.kinds.set(stmt.name, "any");
       }
-      out.push(...placed(stmt.x, ctx, [{ op: "store", slot, ...(prove ? { proven: true } : {}) }]));
+      const ref = refKind(ctx, stmt.x);
+      if (ref && stmt.k === "let") ctx.owned.push(slot);
+      if (ref && stmt.x.k === "name") {
+        if (stmt.k === "set") out.push(...dropInsns(slot));
+        out.push({ op: "load", slot: lookupSlot(ctx, stmt.x.name) }, ...retainInsns(), { op: "store", slot, ref: true });
+      } else if (ref && stmt.k === "set") {
+        const tmp = alloc(ctx);
+        out.push(...placed(stmt.x, ctx, [{ op: "store", slot: tmp, ref: true }]));
+        out.push(...dropInsns(slot), { op: "load", slot: tmp }, { op: "store", slot, ref: true });
+        ctx.scratch -= 1;
+      } else {
+        out.push(...placed(stmt.x, ctx, [{ op: "store", slot, ...(prove ? { proven: true } : {}), ...(ref ? { ref: true } : {}) }]));
+      }
     } else if (stmt.k === "setIndex") {
       out.push(...runtime("xaert_set_index", [lowerExpr(stmt.target, ctx), lowerExpr(stmt.i, ctx), lowerExpr(stmt.x, ctx)], [true, false, rawValue(stmt.x, ctx)], ctx));
     } else if (stmt.k === "setField") {
       out.push(...runtime("xaert_set_field", [lowerExpr(stmt.target, ctx), [symOf(stmt.name, ctx)], lowerExpr(stmt.x, ctx)], [true, true, rawValue(stmt.x, ctx)], ctx));
     } else if (stmt.k === "say") out.push(...placed(stmt.x, ctx, [{ op: "say" }]));
-    else if (stmt.k === "ret") out.push(...placed(stmt.x, ctx, [{ op: "ret" }]));
+    else if (stmt.k === "ret") {
+      if (ctx.owned.length === 0) out.push(...placed(stmt.x, ctx, [{ op: "ret" }]));
+      else {
+        const ref = refKind(ctx, stmt.x);
+        out.push(...placed(stmt.x, ctx, []));
+        if (ref && stmt.x.k === "name") out.push(...retainInsns());
+        const tmp = alloc(ctx);
+        out.push({ op: "store", slot: tmp, ...(ref ? { ref: true } : {}) });
+        for (const slot of ctx.owned) out.push(...dropInsns(slot));
+        out.push({ op: "load", slot: tmp }, { op: "ret", ...(ref ? { ref: true } : {}) });
+        ctx.scratch -= 1;
+      }
+    }
     else if (stmt.k === "expr") out.push(...emitExpr(stmt.x, ctx));
     else if (stmt.k === "if") {
       ctx.bag?.arms.push(stmt.c);
@@ -899,6 +944,8 @@ function emitStmtList(stmts: HwStmt[], ctx: Ctx, labels: { n: number }, out: Ins
       ctx.slots.pop();
     }
   }
+  for (let i = ctx.owned.length - 1; i >= mark; i--) out.push(...dropInsns(ctx.owned[i]));
+  ctx.owned.length = mark;
   ctx.slots.pop();
 }
 
@@ -1031,7 +1078,10 @@ function select(prog: HwProg, box: boolean, bag?: SurveyBag, oracle: Oracle = ma
     };
     const scan = (list: HwStmt[]) => {
       for (const stmt of list) {
-        if (stmt.k === "ret") see(stmt.x);
+        if (stmt.k === "ret") {
+          see(stmt.x);
+          if (stmt.x.k === "name") k = "any";
+        }
         else if (stmt.k === "if") {
           scan(stmt.t);
           scan(stmt.e);
@@ -1045,7 +1095,7 @@ function select(prog: HwProg, box: boolean, bag?: SurveyBag, oracle: Oracle = ma
     const plain = !touchesData(body);
     const kinds = new Map<string, Kind>();
     if (!plain) params.forEach((param) => kinds.set(param, paramIsRef(body, param) ? "any" : "int"));
-    const ctx: Ctx = { slots: [], cursor: 0, nLocals: 0, scratch: 0, scratchHigh: 0, trace, box, fns, bag, predict: oracle, labels, prove: null, strs, names, kinds, fnKinds, plain };
+    const ctx: Ctx = { slots: [], cursor: 0, nLocals: 0, scratch: 0, scratchHigh: 0, trace, box, fns, bag, predict: oracle, labels, prove: null, strs, names, kinds, fnKinds, plain, owned: [] };
     ctx.slots = [new Map()];
     for (const param of params) bind(ctx, param);
     countLocals(body, ctx);
@@ -1057,8 +1107,18 @@ function select(prog: HwProg, box: boolean, bag?: SurveyBag, oracle: Oracle = ma
     ctx.scratch = 0;
     ctx.scratchHigh = 0;
     const insns: Insn[] = [];
+    params.forEach((param, i) => {
+      const kind = kinds.get(param);
+      if (kind && kind !== "int") {
+        insns.push({ op: "load", slot: i }, ...retainInsns());
+        ctx.owned.push(i);
+      }
+    });
     emitStmtList(body, ctx, labels, insns);
-    if (insns.length === 0 || insns[insns.length - 1].op !== "ret") insns.push({ op: "imm", value: 0n }, { op: "ret", proven: true });
+    if (insns.length === 0 || insns[insns.length - 1].op !== "ret") {
+      for (const slot of ctx.owned) insns.push(...dropInsns(slot));
+      insns.push({ op: "imm", value: 0n }, { op: "ret", proven: true });
+    }
     const kind = fibBody(name, params, body) ? "fib" : primeBody(params, body) ? "primes" : "";
     let chosen = insns;
     if (kind) {

@@ -1,0 +1,12 @@
+fn go(n) {
+  let i = 0
+  let last = 0
+  while i < n {
+    let v = vec [i]
+    last = v[0]
+    i = i + 1
+  }
+  return last
+}
+
+say go(3)
