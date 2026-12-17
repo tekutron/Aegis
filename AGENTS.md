@@ -80,7 +80,7 @@ Link a program that uses text, vectors, records, or `guard` with `src/xae/hw/hea
 - New branches match `cursor/<name>-8c47`, lowercase.
 - Update `docs/REFERENCE.md`, `docs/ERRORS.md`, and `examples/` in the same change as the feature. The suite runs the examples.
 - The canonical source form omits `fn`, `let`, and a final `return`. `format(source)` prints it. `format(source, "human")` puts those words back. Both forms parse. `docs/SYNTAX.md` is the measurement.
-- The predictor stays sealed. The artifact is `src/xae/hw/box.wasm`. The loader checks its sha256. A missing file or a wrong hash keeps the ordinary program, the same result as `box: false`. A proposal is kept only after the checker proves it, and a rejected proposal is rolled back. Docs do not describe how a proposal is chosen.
+- The predictor stays sealed. The artifact is `src/xae/hw/box.wasm`, 39144 bytes, sha256 `b3c8e1d7377a978f2d255006a2e6dfe0232ca8a5c3c4b0a3b00e1a2709b32943`. The loader checks that hash. `xae_v` is 1. A missing file or a wrong hash keeps the ordinary program, the same result as `box: false`. A proposal is kept only after the checker proves it, and a rejected proposal is rolled back. Docs do not describe how a proposal is chosen.
 - Integer programs stay free of the heap runtime.
 - The 53-bit shield is `±(2^53 − 1)`. Overflow and division by zero trap. Do not make integers wrap.
 

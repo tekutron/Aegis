@@ -6,8 +6,8 @@ import type { Insn, Proposal } from "./box.ts";
 
 /** Sealed artifact. A missing file or a different hash yields no proposal, the same path as `box: false`. Every proposal that is returned still goes through the checker in `box.ts`. */
 
-const HASH = "571b4ec755a9d413c4b7a132bfaec07a40fae306b2ea519aeb60b8e1b35f2ac1";
-const SIZE = 38080;
+const HASH = "b3c8e1d7377a978f2d255006a2e6dfe0232ca8a5c3c4b0a3b00e1a2709b32943";
+const SIZE = 39144;
 const FILE = join(dirname(fileURLToPath(import.meta.url)), "box.wasm");
 
 const CC = ["lt", "le", "gt", "ge", "eq", "ne"] as const;

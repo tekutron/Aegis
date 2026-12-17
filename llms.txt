@@ -14,4 +14,4 @@ Xae (pronounced "zay") is the language. Start here, then open the doc that match
 - examples/ — programs the test suite runs. A documented program that stops compiling fails the suite
 - bench/run.sh — reproducible timings against C, Rust, and Go
 
-The sealed predictor is on by default in the native compiler. Turn it off with `box: false`. The artifact is `src/xae/hw/box.wasm`; a missing file or a wrong sha256 is the same result as `box: false`. A proposal is kept only after the checker proves it. A rejected proposal is rolled back and the ordinary program runs. How a proposal is chosen is not part of the language.
+The sealed predictor is on by default in the native compiler. Turn it off with `box: false`. The artifact is `src/xae/hw/box.wasm`, 39144 bytes, sha256 `b3c8e1d7377a978f2d255006a2e6dfe0232ca8a5c3c4b0a3b00e1a2709b32943`. `xae_v` is 1. A missing file or a wrong sha256 is the same result as `box: false`. A proposal is kept only after the checker proves it. A rejected proposal is rolled back and the ordinary program runs. How a proposal is chosen is not part of the language.
