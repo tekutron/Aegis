@@ -143,7 +143,7 @@ say v + 1    # vec [10, 3, 4]
 
 The native vector holds safe integers, not floating-point values. A reference stored into a slot is rejected (`vector slots hold numbers` or `vec expects numbers`).
 
-A vector or record that is no longer held is reused. `examples/hw/temps.xae` builds one `vec` per pass and prints `2` for `go(3)`. The values that are still held must fit in 1 MiB together. Past that the runtime stops with `out of memory`.
+A vector or record that is no longer held is reused. `examples/hw/temps.xae` builds one `vec` per pass and prints `2` for `go(3)`. The values that are still held must fit in the heap ceiling, one quarter of host RAM. Past that the runtime stops with `out of memory`.
 
 ## Records
 
@@ -259,6 +259,22 @@ extern fn add1(n)
 
 `permit foreign` without the permit, then `extern fn`, is `extern needs permit foreign`.
 
+## Host access
+
+These calls compile only after the matching top-level permit. Without it the message is `name needs permit name`.
+
+| Call | Permit | What you get |
+| --- | --- | --- |
+| `mem(n)` | `memory` | A raw pointer to `n` zeroed bytes in the heap. |
+| `syscall(0)` | `syscall` | The process id, through the Linux syscall path. |
+| `libcall(0)` | `libsystem` | The process id. On macOS this is libSystem. |
+| `simd(a, b)` | `simd` | `a + b` with NEON on arm64 and SSE2 on x86-64. |
+| `gpu(0)` | `metal` | `0` when this process has no Metal device. |
+| `devmap(0)` | `device` | `1` after an anonymous page is mapped and released. |
+| `layer(n)` | `layer` | `n` for layers 0 through 6, otherwise `-1`. |
+
+`examples/hw/access.xae` prints `1`, `1`, `1`, `5`, `0`, `1`, `0`, and `6`. From TypeScript, `layerInfo(n)` in `src/xae/layers.ts` is the same list, and `chooseLoad` in `src/xae/hw/load.ts` picks `f16`, `q8`, or `q4` plus `full`, `partial`, or `stream`. Pass `dtype` or `strategy` to override. A choice that does not fit returns `{ ok: false, reason }`.
+
 ## Kernels
 
 `runKernel(source, name, args)` executes one function from the native instruction list on the CPU. It uses the same overflow and divide-by-zero rules as the assembly. It does not launch a GPU.
@@ -285,6 +301,6 @@ A proposal is emitted only after a small checker proves it has the same result f
 
 ## Native subset, in one list
 
-In: integers inside the shield, `true` / `false` as `1` / `0`, `and` / `or` / `not`, UTF-8 text, `[1, 2]` lists, `null`, `vec`, `seal`, `len`, index and update, `guard`, `if` / `while` / `for` / `range`, functions, `say`, `extern fn` after `permit foreign`.
+In: integers inside the shield, `true` / `false` as `1` / `0`, `and` / `or` / `not`, UTF-8 text, `[1, 2]` lists, `null`, `vec`, `seal`, `len`, index and update, `guard`, `if` / `while` / `for` / `range`, functions, `say`, `extern fn` after `permit foreign`, and `mem`, `syscall`, `libcall`, `simd`, `gpu`, `devmap`, `layer` after their permits.
 
 Out: `is`, anonymous functions, and anything the message names `outside the x86-64 subset`.

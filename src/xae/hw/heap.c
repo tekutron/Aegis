@@ -5,6 +5,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#else
+#include <sys/sysinfo.h>
+#endif
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
 
 #define TAG ((int64_t)1 << 54)
 #define STR 1
@@ -14,8 +30,58 @@
 #define NIL 5
 #define SAFE 9007199254740991LL
 
-static unsigned char heap[1 << 20] __attribute__((aligned(16)));
+/* One reserved region. The ceiling is a fraction of the host's RAM.
+   Pages are committed with mprotect as values are allocated. */
+static void die(const char *msg);
+
+static unsigned char *heap;
+static size_t ceiling;
+static size_t committed;
 static size_t used;
+
+static size_t host_ram(void) {
+#ifdef __APPLE__
+  uint64_t mem = 0;
+  size_t len = sizeof mem;
+  if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) != 0 || mem == 0) return 0;
+  return (size_t)mem;
+#else
+  struct sysinfo info;
+  if (sysinfo(&info) != 0 || info.totalram == 0) return 0;
+  return (size_t)info.totalram * (size_t)info.mem_unit;
+#endif
+}
+
+static size_t page_size(void) {
+  long page = sysconf(_SC_PAGESIZE);
+  if (page < 1) return 0;
+  return (size_t)page;
+}
+
+static void reserve_heap(void) {
+  size_t page = page_size();
+  size_t ram = host_ram();
+  if (page == 0 || ram < page * 2) die("could not read host memory");
+  ceiling = (ram / 4) & ~(page - 1);
+  if (ceiling < page) die("out of memory");
+  void *map = mmap(NULL, ceiling, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (map == MAP_FAILED) die("out of memory");
+  heap = map;
+  committed = 0;
+  used = 0;
+}
+
+static void commit_to(size_t need) {
+  if (!heap) reserve_heap();
+  if (need > ceiling) die("out of memory");
+  if (need <= committed) return;
+  size_t page = page_size();
+  size_t next = (need + page - 1) & ~(page - 1);
+  if (next > ceiling) next = ceiling;
+  if (next < need) die("out of memory");
+  if (mprotect(heap + committed, next - committed, PROT_READ | PROT_WRITE) != 0) die("out of memory");
+  committed = next;
+}
 
 static void die(const char *msg) {
   fprintf(stderr, "%s\n", msg);
@@ -35,8 +101,9 @@ typedef struct Free {
 static Free *freed;
 
 static int in_heap(void *p) {
+  if (!heap || committed <= sizeof(Pre)) return 0;
   unsigned char *c = p;
-  return c >= heap + sizeof(Pre) && c < heap + sizeof heap;
+  return c >= heap + sizeof(Pre) && c < heap + committed;
 }
 
 static Pre *pre(void *h) { return ((Pre *)h) - 1; }
@@ -55,7 +122,7 @@ static void *bump(size_t bytes) {
     }
     link = &(*link)->next;
   }
-  if (used + n > sizeof heap) die("out of memory");
+  commit_to(used + n);
   Pre *p = (Pre *)(heap + used);
   used += n;
   p->rc = 1;
@@ -470,4 +537,62 @@ int64_t xaert_eq(int64_t a, int64_t b) {
     if (strcmp(fa[i].name, fb[i].name) != 0 || !xaert_eq(fa[i].value, fb[i].value)) return 0;
   }
   return 1;
+}
+
+int64_t xaert_mem(int64_t n) {
+  if (n <= 0) die("out of memory");
+  unsigned char *p = bump((size_t)n);
+  memset(p, 0, (size_t)n);
+  return (int64_t)(uintptr_t)p;
+}
+
+int64_t xaert_touch(int64_t n) {
+  if (n <= 0) die("out of memory");
+  unsigned char *p = bump((size_t)n);
+  p[0] = 1;
+  p[n - 1] = 1;
+  return 1;
+}
+
+int64_t xaert_syscall(int64_t op) {
+  if (op != 0) die("syscall op is outside this host");
+  return (int64_t)getpid();
+}
+
+int64_t xaert_libcall(int64_t op) {
+  if (op != 0) die("libcall op is outside this host");
+  return (int64_t)getpid();
+}
+
+int64_t xaert_simd(int64_t a, int64_t b) {
+#if defined(__aarch64__)
+  int64x1_t sum = vadd_s64((int64x1_t){a}, (int64x1_t){b});
+  return vget_lane_s64(sum, 0);
+#elif defined(__SSE2__)
+  __m128i sum = _mm_add_epi64(_mm_set_epi64x(0, a), _mm_set_epi64x(0, b));
+  return (int64_t)_mm_cvtsi128_si64(sum);
+#else
+  return a + b;
+#endif
+}
+
+int64_t xaert_gpu(int64_t op) {
+  if (op != 0) die("gpu op is outside this host");
+  return 0;
+}
+
+int64_t xaert_devmap(int64_t op) {
+  if (op != 0) die("devmap op is outside this host");
+  size_t page = page_size();
+  if (page == 0) die("out of memory");
+  void *p = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) die("out of memory");
+  ((unsigned char *)p)[0] = 1;
+  if (munmap(p, page) != 0) die("out of memory");
+  return 1;
+}
+
+int64_t xaert_layer(int64_t n) {
+  if (n < 0 || n > 6) return -1;
+  return n;
 }

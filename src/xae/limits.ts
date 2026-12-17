@@ -1,4 +1,4 @@
-import type { Stmt } from "./ast.ts";
+import type { Expr, Stmt } from "./ast.ts";
 import { XaeError } from "./errors.ts";
 
 /** Defaults stay in force until a top-level permit raises one of them. */
@@ -21,7 +21,18 @@ export const LIMIT_CEILING = {
   merges: 16_384,
 };
 
-export const EFFECT_PERMITS = ["clock", "entropy", "files", "foreign"] as const;
+export const EFFECT_PERMITS = ["clock", "entropy", "files", "foreign", "memory", "syscall", "libsystem", "simd", "metal", "device", "layer"] as const;
+
+/** A call name and the permit that must already be open. */
+export const HOST_CALLS: Record<string, string> = {
+  mem: "memory",
+  syscall: "syscall",
+  libcall: "libsystem",
+  simd: "simd",
+  gpu: "metal",
+  devmap: "device",
+  layer: "layer",
+};
 export const CAP_PERMITS = ["steps", "output", "depth", "range", "dim", "merges"] as const;
 
 export type Limits = {
@@ -94,4 +105,68 @@ export function absorbPermit(limits: Limits, seen: Set<string>, stmt: Extract<St
     default:
       break;
   }
+}
+
+export function permitsIn(stmts: Stmt[]): Set<string> {
+  const open = new Set<string>();
+  for (const stmt of stmts) if (stmt.type === "permit") open.add(stmt.name);
+  return open;
+}
+
+export function permitGap(stmts: Stmt[], open: Set<string>): string | null {
+  let missing: string | null = null;
+  const expr = (node: Expr) => {
+    if (missing) return;
+    if (node.type === "call" && node.callee.type === "ident") {
+      const need = HOST_CALLS[node.callee.name];
+      if (need && !open.has(need)) missing = `${node.callee.name} needs permit ${need}`;
+      node.args.forEach(expr);
+      expr(node.callee);
+      return;
+    }
+    if (node.type === "unary") expr(node.expr);
+    else if (node.type === "binary") {
+      expr(node.left);
+      expr(node.right);
+    } else if (node.type === "list" || node.type === "vec") node.items.forEach(expr);
+    else if (node.type === "seal") node.fields.forEach((field) => expr(field.expr));
+    else if (node.type === "index") {
+      expr(node.target);
+      expr(node.index);
+    } else if (node.type === "member") expr(node.target);
+    else if (node.type === "fn") walk(node.body);
+  };
+  const walk = (list: Stmt[]) => {
+    for (const stmt of list) {
+      if (missing) return;
+      if (stmt.type === "let" || stmt.type === "assign" || stmt.type === "say" || stmt.type === "expr") expr(stmt.expr);
+      else if (stmt.type === "return" || stmt.type === "guard") {
+        if (stmt.type === "return" && stmt.expr) expr(stmt.expr);
+        if (stmt.type === "guard") {
+          expr(stmt.expr);
+          if (stmt.message) expr(stmt.message);
+        }
+      } else if (stmt.type === "indexAssign") {
+        expr(stmt.target);
+        expr(stmt.index);
+        expr(stmt.expr);
+      } else if (stmt.type === "fieldAssign") {
+        expr(stmt.target);
+        expr(stmt.expr);
+      } else if (stmt.type === "if") {
+        expr(stmt.cond);
+        walk(stmt.then);
+        if (stmt.else) walk(stmt.else);
+      } else if (stmt.type === "while") {
+        expr(stmt.cond);
+        walk(stmt.body);
+      } else if (stmt.type === "for") {
+        expr(stmt.expr);
+        walk(stmt.body);
+      } else if (stmt.type === "fn") walk(stmt.body);
+      else if (stmt.type === "block") walk(stmt.body);
+    }
+  };
+  walk(stmts);
+  return missing;
 }

@@ -51,3 +51,14 @@ No separate model was asked to rewrite the cookbook in each form, so there is no
 ## Interchange bytes
 
 `encodeAir` / `decodeAir` in `src/xae/air.ts` write a parsed program as bytes. The first four bytes are `XAIR`. The next two are version `1` as a little-endian unsigned 16-bit integer. A different magic or version is rejected. The test suite round-trips every shape used by `examples/hw/sum.xae` and checks that a bad magic throws.
+
+## Permits
+
+Host calls stay closed until a top-level permit. The canonical spelling is the same as any other program:
+
+```
+permit memory
+say mem(16) > 0
+```
+
+`mem` needs `permit memory`. `syscall` needs `permit syscall`. `libcall` needs `permit libsystem`. `simd` needs `permit simd`. `gpu` needs `permit metal`. `devmap` needs `permit device`. `layer` needs `permit layer`. Missing one is a compile error. `examples/hw/access.xae` opens all of them. `layerInfo` in `src/xae/layers.ts` lists layers 0 through 6. `chooseLoad({ ramBytes, params, metal })` picks how a model is stored. Pass `dtype` or `strategy` to override that pick.

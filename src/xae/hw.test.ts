@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -475,6 +474,17 @@ describe("x86-64 box", () => {
     if (!liar.ok) return;
     assert.match(liar.asm, /add\.s64/);
     assert.ok(liar.trace.some((row) => row.path === "rolled-back"));
+  });
+
+  it("commits heap pages past the old fixed buffer", () => {
+    const dir = mkdtempSync(join(tmpdir(), "xae-grow-"));
+    const probe = join(dir, "probe.c");
+    writeFileSync(probe, "#include <stdint.h>\n#include <stdio.h>\nint64_t xaert_touch(int64_t n);\nint main(void) {\n  if (xaert_touch((int64_t)8 << 20) != 1) return 1;\n  puts(\"ok\");\n  return 0;\n}\n");
+    const bin = join(dir, "probe");
+    execFileSync("gcc", ["-O2", "-o", bin, probe, runtime], { stdio: "pipe" });
+    const ran = spawnSync(bin, { encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal((ran.stdout ?? "").trim(), "ok");
   });
 
   it("keeps the ordinary program when the sealed artifact does not match", () => {

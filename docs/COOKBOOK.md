@@ -57,7 +57,7 @@ prints `café`, `4`, `1`.
 
 ## A temporary vector in a loop
 
-`examples/hw/temps.xae` keeps only the latest vector. Each pass drops the previous one, so the loop is not limited to how many vectors fit in 1 MiB at once. `say go(3)` prints `2`.
+`examples/hw/temps.xae` keeps only the latest vector. Each pass drops the previous one. `say go(3)` prints `2`. The heap ceiling is one quarter of host RAM, not a fixed buffer.
 
 ## A vector and a record
 

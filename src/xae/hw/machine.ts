@@ -2,6 +2,7 @@ import { parse } from "../parser.ts";
 import type { Expr, Stmt } from "../ast.ts";
 import { fingerprint, seal, verifyInsns, type Insn, type Proposal, type SealPath } from "./box.ts";
 import { predict as magicBoxPredict } from "./magic-box.ts";
+import { HOST_CALLS, permitGap, permitsIn } from "../limits.ts";
 import { assembleMetal } from "./metal.ts";
 import { assembleArm64, assembleMachO, assemblePtx } from "./targets.ts";
 import {
@@ -82,6 +83,18 @@ export type Trace = {
 
 class SubsetError extends Error {}
 
+const HOST_SYMBOL: Record<string, { symbol: string; arity: number }> = {
+  mem: { symbol: "xaert_mem", arity: 1 },
+  syscall: { symbol: "xaert_syscall", arity: 1 },
+  libcall: { symbol: "xaert_libcall", arity: 1 },
+  simd: { symbol: "xaert_simd", arity: 2 },
+  gpu: { symbol: "xaert_gpu", arity: 1 },
+  devmap: { symbol: "xaert_devmap", arity: 1 },
+  layer: { symbol: "xaert_layer", arity: 1 },
+};
+
+let openPermits = new Set<string>();
+
 function fail(message: string): never {
   throw new SubsetError(message);
 }
@@ -110,7 +123,16 @@ function exprOf(expr: Expr): HwExpr {
     const op = expr.op as "+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" | "==" | "!=";
     return { k: "bin", op, l: exprOf(expr.left), r: exprOf(expr.right) };
   }
-  if (expr.type === "call" && expr.callee.type === "ident") return { k: "call", name: expr.callee.name, args: expr.args.map(exprOf) };
+  if (expr.type === "call" && expr.callee.type === "ident") {
+    const host = HOST_SYMBOL[expr.callee.name];
+    if (host) {
+      const need = HOST_CALLS[expr.callee.name];
+      if (!openPermits.has(need)) fail(`${expr.callee.name} needs permit ${need}`);
+      if (expr.args.length !== host.arity) fail(`${expr.callee.name} expects ${host.arity} arguments`);
+      return { k: "call", name: host.symbol, args: expr.args.map(exprOf) };
+    }
+    return { k: "call", name: expr.callee.name, args: expr.args.map(exprOf) };
+  }
   fail("expression is outside the x86-64 subset");
 }
 
@@ -163,6 +185,12 @@ function lowerProgram(source: string): HwProg {
   const fns: HwFn[] = [];
   const main: HwStmt[] = [];
   let foreign = false;
+  openPermits = permitsIn(ast);
+  const gap = permitGap(ast, openPermits);
+  if (gap) fail(gap);
+  for (const [name, spec] of Object.entries(HOST_SYMBOL)) {
+    if (openPermits.has(HOST_CALLS[name])) fns.push({ name: spec.symbol, params: Array.from({ length: spec.arity }, (_, i) => `h${i}`), body: [], extern: true });
+  }
   for (const stmt of ast) {
     if (stmt.type === "permit" && stmt.name === "foreign") foreign = true;
     if (stmt.type === "extern") {
@@ -225,7 +253,11 @@ function evalExpr(expr: HwExpr, env: Env, fns: Map<string, HwFn>, fuel: { n: num
     if (expr.name === "len" && expr.args.length === 1 && !fns.has("len")) return hwLen(heap, evalExpr(expr.args[0], env, fns, fuel, heap));
     const fn = fns.get(expr.name);
     if (!fn || fn.params.length !== expr.args.length) throw new Error(`bad call ${expr.name}`);
-    if (fn.extern) throw new Error(`extern ${expr.name}`);
+    if (fn.extern) {
+      const args = expr.args.map((arg) => evalExpr(arg, env, fns, fuel, heap));
+      if (expr.name.startsWith("xaert_")) return hwCall(heap, expr.name, args);
+      throw new Error(`extern ${expr.name}`);
+    }
     const inner: Env = new Map();
     fn.params.forEach((name, i) => inner.set(name, evalExpr(expr.args[i], env, fns, fuel, heap)));
     return evalBody(fn.body, inner, fns, fuel, heap).value;

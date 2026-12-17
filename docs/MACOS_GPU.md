@@ -4,6 +4,8 @@
 
 This Linux tree compiled and ran the CPU kernels. It did not compile `metal.m`, it did not run a Metal device, and it did not load a 24 GB model. The commands under "On a Mac" are the ones that do.
 
+`chooseLoad({ ramBytes, params, metal: true })` picks `f16`, `q8`, or `q4` and `full`, `partial`, or `stream` so the weights fit in half of RAM for a full map, in RAM for a partial map, and otherwise streams Q4. On a Mac pass `metal: true`. Elsewhere the backend is `cpu` and the math is `metal_cpu.c`. Pass `dtype` or `strategy` to override. A pick that does not fit is `{ ok: false, reason }`. The simulated sizes 8, 16, 24, 32, 64, and 128 GB are in `src/xae/load.test.ts`.
+
 ## What the CPU check measured
 
 `gcc` builds `xae-infer` from `metal_bench.c`, `metal_cpu.c`, and `metal_fallback.c`. `xae-infer check` compares a 2×2 matmul, f16 matmul, Q8 and Q4 matvec, RMSNorm, softmax, RoPE, SiLU, GELU, attention, and a KV-cache step with the formulas in `src/xae/numeric.ts`. It also maps a file, pads it to a page, and checks that the pointer is page-aligned and the original bytes are unchanged.

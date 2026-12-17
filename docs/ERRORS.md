@@ -15,7 +15,7 @@ The message text is what the compiler or the runtime raises. The native column i
 | `expected a new line after the statement` | Two statements sit on one line with no newline or `;`. | Break the line or insert `;`. |
 | `'return' is only allowed inside a function` | Same shape for `guard`. | Move it inside `fn`. |
 | `'permit' is only allowed at the top level` | `permit` is inside a function or a block. | Move it above the first function. |
-| `unknown permit 'name' — clock, entropy, files, foreign, or a cap (steps, output, depth, range, dim, merges)` | The name is not an effect or a cap. | Use one of the names in the message. |
+| `unknown permit 'name' — clock, entropy, files, foreign, memory, syscall, libsystem, simd, metal, device, layer, or a cap (steps, output, depth, range, dim, merges)` | The name is not an effect or a cap. | Use one of the names in the message. |
 | `permit NAME expects a positive integer` | A cap permit is missing a positive integer. | Write `permit steps 1000000`. |
 | `permit NAME cannot exceed N` | The cap is above the ceiling. | Use a smaller number. Ceilings: steps 100000000, output 100000, depth 2000, range 10000000, dim 4096, merges 16384. |
 | `permit 'name' is already open` | The same permit appears twice. | Keep one. |
@@ -80,7 +80,9 @@ The process exits with status 1. Integer traps print nothing. `guard` and heap e
 | `integer overflow` | A result left `±(2^53 − 1)`, or a signed 64-bit operation wrapped. | Shrink the value. The trap is the shield working. |
 | `division by zero` | `/` or `%` by zero. `examples/errors/divzero.xae` compiles and traps. | Test the divisor first. |
 | `range() step cannot be 0` | A computed range step was zero. | Pass a non-zero step. |
-| `out of memory` | The values still held do not fit in the 1 MiB heap, or a printed value did not fit the show buffer. A temporary that dies at the end of a loop is reused. | Keep fewer values live at once, or print a shorter value. |
+| `out of memory` | The values still held do not fit under the heap ceiling (one quarter of host RAM), a page could not be committed, or a printed value did not fit the show buffer. A temporary that dies at the end of a loop is reused. | Keep fewer values live at once, or print a shorter value. |
+| `could not read host memory` | The runtime could not read `hw.memsize` or `sysinfo`. | Run on a host that reports its RAM. |
+| `mem needs permit memory` | `mem` was called with no `permit memory`. The same shape is `syscall` / `permit syscall`, `libcall` / `permit libsystem`, `simd` / `permit simd`, `gpu` / `permit metal`, `devmap` / `permit device`, and `layer` / `permit layer`. | Open the permit at the top of the file. See `examples/hw/access.xae` and `examples/errors/permit.xae`. |
 | `guard failed` | `guard` with no message saw a zero condition. | Change the condition or add a message. |
 | `need n` and any other guard message | The message expression on a failing guard. | Same as `guard failed`, with your text. |
 | `len() expects text, a list, a vector, or a tensor` | `len` of a number. | Pass text or a `vec`. |

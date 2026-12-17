@@ -208,7 +208,7 @@ class Parser {
     }
     if (!isEffectPermit(name.lexeme)) {
       throw new XaeError(
-        `unknown permit '${name.lexeme}' — clock, entropy, files, foreign, or a cap (steps, output, depth, range, dim, merges)`,
+        `unknown permit '${name.lexeme}' — clock, entropy, files, foreign, memory, syscall, libsystem, simd, metal, device, layer, or a cap (steps, output, depth, range, dim, merges)`,
         name.line,
         name.col,
       );
