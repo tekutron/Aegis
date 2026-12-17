@@ -292,5 +292,12 @@ export function hwCall(heap: Heap, name: string, args: bigint[]): bigint {
   if (name === "xaert_vmul") return hwVmul(heap, args[0], args[1]);
   if (name === "xaert_vdiv") return hwVdiv(heap, args[0], args[1]);
   if (name === "xaert_eq") return hwEq(heap, args[0], args[1]);
+  if (name === "xaert_mem") return args[0] > 0n ? 1n : 0n;
+  if (name === "xaert_touch") return args[0] > 0n ? 1n : 0n;
+  if (name === "xaert_syscall" || name === "xaert_libcall") return args[0] === 0n ? 1n : 0n;
+  if (name === "xaert_simd") return args[0] + args[1];
+  if (name === "xaert_gpu") return 0n;
+  if (name === "xaert_devmap") return args[0] === 0n ? 1n : 0n;
+  if (name === "xaert_layer") return args[0] >= 0n && args[0] <= 6n ? args[0] : -1n;
   throw new Error(`extern ${name}`);
 }

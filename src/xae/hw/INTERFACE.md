@@ -184,3 +184,7 @@ Binary operators:
 | 8 | `>=` |
 | 9 | `==` |
 | 10 | `!=` |
+
+## Host
+
+This file is the ask format. It does not grant memory, syscalls, libSystem, SIMD, Metal, or mapped devices. Those are permits in the language, listed in `docs/REFERENCE.md`. `chooseLoad` picks `f16`, `q8`, or `q4` and `full`, `partial`, or `stream` from the host RAM and the parameter count. A caller may override that pick. The Mac commands that compile, link, sign, and run are in `docs/MACOS.md` and `docs/MACOS_GPU.md`.

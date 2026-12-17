@@ -1,0 +1,15 @@
+permit memory
+permit syscall
+permit libsystem
+permit simd
+permit metal
+permit device
+permit layer
+say mem(16) > 0
+say syscall(0) > 0
+say libcall(0) > 0
+say simd(2, 3)
+say gpu(0)
+say devmap(0)
+say layer(0)
+say layer(6)

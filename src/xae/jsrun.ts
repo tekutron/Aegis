@@ -1,6 +1,6 @@
 import { XaeError } from "./errors.ts";
 import { emitJs } from "./jsemit.ts";
-import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
+import { DEFAULT_LIMITS, permitGap, permitsIn, type Limits } from "./limits.ts";
 import { parse } from "./parser.ts";
 import { rangeSpan, createBuiltins } from "./stdlib.ts";
 import { isTensor, readFlat, readTensorIndex, writeTensorIndex } from "./tensor.ts";
@@ -272,10 +272,20 @@ function createRuntime(permits: string[], limits: Limits) {
 }
 
 export function executeJs(source: string, permits: string[], limits: Limits = DEFAULT_LIMITS): JsOutcome {
-  const rt = createRuntime(permits, limits);
+  let ast;
+  try {
+    ast = parse(source);
+  } catch (error) {
+    return { ok: false, lines: [], steps: 0, error };
+  }
+  const open = permitsIn(ast);
+  for (const name of permits) open.add(name);
+  const gap = permitGap(ast, open);
+  if (gap) return { ok: false, lines: [], steps: 0, error: new XaeError(gap, 1, 1) };
+  const rt = createRuntime([...open], limits);
   let main: () => void;
   try {
-    const code = emitJs(parse(source), limits);
+    const code = emitJs(ast, limits);
     main = new Function("rt", `"use strict";\n${code}\nreturn __main;\n`)(rt) as () => void;
   } catch (error) {
     return { ok: false, lines: rt.lines, steps: rt.steps, error };

@@ -91,6 +91,43 @@ export function createBuiltins(permits: Set<string>, limits: Limits = DEFAULT_LI
     });
   };
 
+  def("mem", "memory", (args) => {
+    expectArity("mem", args, 1);
+    const n = expectNumber(args[0], "mem()");
+    if (!(n > 0)) throw new Error("out of memory");
+    return 1;
+  });
+  def("syscall", "syscall", (args) => {
+    expectArity("syscall", args, 1);
+    expectNumber(args[0], "syscall()");
+    return 1;
+  });
+  def("libcall", "libsystem", (args) => {
+    expectArity("libcall", args, 1);
+    expectNumber(args[0], "libcall()");
+    return 1;
+  });
+  def("simd", "simd", (args) => {
+    expectArity("simd", args, 2);
+    return expectNumber(args[0], "simd()") + expectNumber(args[1], "simd()");
+  });
+  def("gpu", "metal", (args) => {
+    expectArity("gpu", args, 1);
+    expectNumber(args[0], "gpu()");
+    return 0;
+  });
+  def("devmap", "device", (args) => {
+    expectArity("devmap", args, 1);
+    expectNumber(args[0], "devmap()");
+    return 1;
+  });
+  def("layer", "layer", (args) => {
+    expectArity("layer", args, 1);
+    const n = expectNumber(args[0], "layer()");
+    if (n < 0 || n > 6) return -1;
+    return n;
+  });
+
   def("len", null, (args) => {
     expectArity("len", args, 1);
     const value = args[0];

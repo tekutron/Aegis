@@ -44,7 +44,25 @@ codesign -s - prog
 ./prog
 ```
 
-`heap.c` is ordinary C. Apple clang compiles `xaert_say` to the symbol `_xaert_say`, which is the spelling the listing calls. `%ld` is a 64-bit `long` on Apple arm64. `printf`, `exit`, `malloc`, and `free` come from libSystem. Do not pass `-static`. macOS has no static libSystem.
+`heap.c` is ordinary C. Apple clang compiles `xaert_say` to the symbol `_xaert_say`, which is the spelling the listing calls. `%ld` is a 64-bit `long` on Apple arm64. `printf`, `exit`, `malloc`, and `free` come from libSystem. Do not pass `-static`. macOS has no static libSystem. The heap ceiling is one quarter of `hw.memsize`. It is not a fixed buffer.
+
+Host permits, including the value heap (`examples/hw/access.xae`):
+
+```
+node --experimental-strip-types -e '
+import { readFileSync, writeFileSync } from "node:fs";
+import { compileMachine } from "./src/xae/hw/machine.ts";
+const source = readFileSync("examples/hw/access.xae", "utf8").split("\n").filter((line) => !line.startsWith("#")).join("\n");
+const compiled = compileMachine(source, { box: false, target: "aarch64-macos" });
+if (!compiled.ok) throw new Error(compiled.reason);
+writeFileSync("prog.s", compiled.asm);
+'
+clang -arch arm64 -o prog prog.s src/xae/hw/heap.c
+codesign -s - prog
+./prog
+```
+
+The printout is `1`, `1`, `1`, `5`, `0`, `1`, `0`, `6`. This Linux tree can assemble the listing and run the same source on x86-64 and under QEMU. It cannot run `codesign` or start an Apple process.
 
 Check the file you just linked:
 
